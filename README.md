@@ -48,6 +48,20 @@ go build -o dsh-dl .                # Go 1.27+，module dsh-dl
 ./dsh-dl fetch <url> --dir ~/Downloads --conn 16
 ```
 
+### Android arm64-v8a（供非 DSH 生态；Android 设备上不需要 Go）
+
+Android 设备上没有 Go 环境，**在宿主机（Linux / macOS / WSL / Git Bash）交叉编译**即可：
+
+```bash
+./scripts/build-android.sh                    # 输出 dist/dsh-dl-android-arm64
+./scripts/build-android.sh --abi arm64-v8a --out /tmp/dsh-dl-android-arm64
+```
+
+脚本自动设置 `GOOS=android GOARCH=arm64 CGO_ENABLED=0`，并附加 `-checklinkname=0`
+（Go ≥1.23 下 `anacrolix/torrent` 依赖的 `anet` 使用 `//go:linkname`，默认会被链接器拒绝）。
+也支持 `--abi armeabi-v7a|x86_64|x86`（对应 `GOARCH=arm|amd64|386`）。
+产物使用 Android linker（`/system/bin/linker64`），可直接在 Android 8+ arm64 设备上运行。
+
 ## 预编译二进制（GitHub Releases）
 
 Release 页面提供各平台静态二进制（`CGO_ENABLED=0`，`-trimpath -s -w`）：
@@ -59,6 +73,7 @@ Release 页面提供各平台静态二进制（`CGO_ENABLED=0`，`-trimpath -s -
 | macOS arm64 / amd64 | `dsh-dl-darwin-arm64` / `dsh-dl-darwin-amd64` |
 | Windows amd64 | `dsh-dl-windows-amd64.exe` |
 | Windows 386 / x86（32 位；插件 0.5.4+ 自动选择） | `dsh-dl-windows-386.exe` |
+| Android arm64-v8a（`GOOS=android GOARCH=arm64`；供非 DSH 生态使用） | `dsh-dl-android-arm64` |
 
 下载地址形如 `https://github.com/CXk253-chenxing/dsh-dl-kernel/releases/latest/download/dsh-dl-linux-amd64`。
 配套插件 `dsh-chunk-download` 在找不到内核二进制时会**自动从这里下载并缓存**（`~/.dsh/chunk-download/bin/<platform>/dsh-dl`），
