@@ -149,7 +149,7 @@ func (e *Engine) saveState(ts *taskState) {
 		return
 	}
 	tmp := e.taskFile(t.ID) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return
 	}
 	_ = os.Rename(tmp, e.taskFile(t.ID))
@@ -292,6 +292,9 @@ func (e *Engine) startTask(ts *taskState) {
 func normalizeOptions(o Options) Options {
 	if o.Connections <= 0 {
 		o.Connections = 8
+	}
+	if o.Connections > 64 {
+		o.Connections = 64
 	}
 	if o.MinSegmentSize <= 0 {
 		o.MinSegmentSize = 1 << 20 // 1 MiB
@@ -592,4 +595,115 @@ func (e *Engine) SetGlobalRate(limit int64) {
 		e.btGlobal.SetLimit(rate.Limit(limit))
 		e.btGlobal.SetBurst(int(burst))
 	}
+}
+
+// GlobalRate 返回当前全局限速（字节/秒，0 = 不限）。
+func (e *Engine) GlobalRate() int64 { return e.globalLim.Rate() }
+
+// MaxConcurrent 返回同时下载任务数上限（0 = 不限）。
+func (e *Engine) MaxConcurrent() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.maxConcurrent
+}
+
+// SetMaxConcurrent 更新同时下载任务数（0 = 不限），并重新调度队列。
+func (e *Engine) SetMaxConcurrent(n int) {
+	if n < 0 {
+		n = 0
+	}
+	e.mu.Lock()
+	e.maxConcurrent = n
+	e.mu.Unlock()
+	if n > 0 {
+		e.schedule()
+	} else {
+		// 不限并发：把排队中的任务全部启动
+		for _, v := range e.ListViews() {
+			if v.Status == StatusQueued {
+				if ts := e.get(v.ID); ts != nil {
+					e.startTask(ts)
+				}
+			}
+		}
+	}
+}
+
+// SetTaskRate 修改单任务限速（字节/秒；0 = 不限）。
+func (e *Engine) SetTaskRate(id string, rate int64) error {
+	ts := e.get(id)
+	if ts == nil {
+		return fmt.Errorf("task %s not found", id)
+	}
+	ts.mu.Lock()
+	ts.task.Options.SpeedLimit = rate
+	lim := ts.limiter
+	ts.mu.Unlock()
+	if lim != nil {
+		lim.SetRate(rate)
+	}
+	e.saveState(ts)
+	return nil
+}
+
+// RemoveResult 从列表删除一个任务（含状态文件与保留名）；进行中的任务先取消。
+func (e *Engine) RemoveResult(id string) error {
+	ts := e.get(id)
+	if ts == nil {
+		return fmt.Errorf("task %s not found", id)
+	}
+	ts.mu.Lock()
+	st := ts.task.Status
+	ts.mu.Unlock()
+	if st == StatusDownloading || st == StatusQueued || st == StatusPaused {
+		if err := e.Cancel(id); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			ts.mu.Lock()
+			st = ts.task.Status
+			ts.mu.Unlock()
+			if st == StatusCanceled || st == StatusFailed || st == StatusCompleted {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	e.mu.Lock()
+	delete(e.tasks, id)
+	e.mu.Unlock()
+	_ = os.Remove(e.taskFile(id))
+	e.nameMu.Lock()
+	for target, owner := range e.reserved {
+		if owner == id {
+			delete(e.reserved, target)
+		}
+	}
+	e.nameMu.Unlock()
+	return nil
+}
+
+// PurgeResults 删除所有已结束（completed/failed/canceled）的任务，返回删除数量。
+func (e *Engine) PurgeResults() int {
+	n := 0
+	for _, v := range e.ListViews() {
+		if v.Status == StatusCompleted || v.Status == StatusFailed || v.Status == StatusCanceled {
+			if e.RemoveResult(v.ID) == nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// localPath 把 file:// 或本地绝对路径转成文件路径（用于本地 .torrent / .meta4，避免把二进制塞进 JSON）。
+func localPath(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "file://") {
+		return strings.TrimPrefix(raw, "file://"), true
+	}
+	if !strings.Contains(raw, "://") && filepath.IsAbs(raw) {
+		return raw, true
+	}
+	return "", false
 }

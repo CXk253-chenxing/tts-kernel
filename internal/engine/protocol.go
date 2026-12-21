@@ -183,3 +183,15 @@ func ed2kLinkName(raw string) string {
 	}
 	return ""
 }
+
+// ed2kRawLinkName 取 ed2k 链接里未清洗的文件名（用于校验是否安全）。
+func ed2kRawLinkName(raw string) string {
+	body := strings.TrimPrefix(strings.TrimSpace(raw), "ed2k://")
+	parts := strings.Split(body, "|")
+	for i := 0; i+1 < len(parts); i++ {
+		if strings.EqualFold(parts[i], "file") {
+			return parts[i+1]
+		}
+	}
+	return ""
+}

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"dsh-dl/internal/aria2"
 	"dsh-dl/internal/engine"
 )
 
@@ -21,7 +22,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `dsh-dl —— DSH 下载内核（M0）
 用法：
   dsh-dl fetch <url> [选项]     下载一个直链
-  dsh-dl serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件）
+  dsh-dl serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件；插件使用，不启用 aria2 RPC）
+  dsh-dl rpc [选项]              aria2 JSON-RPC 兼容层（HTTP /jsonrpc；与 NDJSON 模式互不干扰，独立进程）
   dsh-dl detect <url>            协议探测（打印 JSON：协议/大小/Range/ETag/文件名）
   dsh-dl protocols               列出协议支持状态
   dsh-dl version
@@ -62,11 +64,13 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "version":
-		fmt.Println("dsh-dl 0.5.5")
+		fmt.Println("dsh-dl 0.6.0")
 	case "fetch":
 		os.Exit(cmdFetch(os.Args[2:]))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
+	case "rpc":
+		os.Exit(cmdRPC(os.Args[2:]))
 	case "detect":
 		os.Exit(cmdDetect(os.Args[2:]))
 	case "protocols":
@@ -248,6 +252,15 @@ type rpcRequest struct {
 	URLs    []string        `json:"urls,omitempty"`
 	Rate    int64           `json:"rate,omitempty"`
 	Options *engine.Options `json:"options,omitempty"`
+
+	// 禁止把二进制内容塞进 NDJSON（下载好的文件内容、BT 种子二进制、原始哈希字节等）。
+	// 这类数据应通过文件路径 / 共享内存 / 文件描述符传递，而不是 JSON/base64。
+	Data          json.RawMessage `json:"data,omitempty"`
+	Content       json.RawMessage `json:"content,omitempty"`
+	Bytes         json.RawMessage `json:"bytes,omitempty"`
+	Torrent       json.RawMessage `json:"torrent,omitempty"`
+	TorrentBase64 string          `json:"torrentBase64,omitempty"`
+	SHA256Bytes   json.RawMessage `json:"sha256Bytes,omitempty"`
 }
 
 func cmdServe(args []string) int {
@@ -292,10 +305,40 @@ func cmdServe(args []string) int {
 		if line == "" {
 			continue
 		}
+		var rawReq map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &rawReq); err != nil {
+			write(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
+			continue
+		}
+		if msg := validateServeRequest(rawReq); msg != "" {
+			write(map[string]any{"ev": "error", "message": msg})
+			continue
+		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			write(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
 			continue
+		}
+		if len(req.URLs) > 50 {
+			write(map[string]any{"ev": "error", "message": "too many urls (max 50)"})
+			continue
+		}
+		if len(req.URL) > 8192 {
+			write(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
+			continue
+		}
+		{
+			tooLong := false
+			for _, u := range req.URLs {
+				if len(u) > 8192 {
+					tooLong = true
+					break
+				}
+			}
+			if tooLong {
+				write(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
+				continue
+			}
 		}
 		switch req.Op {
 		case "add":
@@ -372,6 +415,96 @@ func cmdServe(args []string) int {
 		default:
 			write(map[string]any{"ev": "error", "message": "unknown op: " + req.Op})
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		write(map[string]any{"ev": "error", "message": "stdin: " + err.Error()})
+		return 1
+	}
+	return 0
+}
+
+// NDJSON 是控制面协议：只接受这些顶层字段；不承载二进制负载（下载文件内容 / 种子二进制 / 原始哈希字节）。
+var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true}
+
+var serveBinaryFields = map[string]bool{
+	"data": true, "content": true, "bytes": true, "torrent": true, "torrentBase64": true, "sha256Bytes": true,
+}
+
+// engine.Options 的 JSON 字段白名单（未知字段拒绝，避免夹带二进制/意外字段）。
+var optionsAllowedFields = map[string]bool{
+	"connections": true, "minSegmentSize": true, "speedLimit": true, "sha256": true, "retries": true,
+	"dir": true, "name": true, "headers": true, "proxy": true, "userAgent": true, "priority": true,
+	"verifyResume": true, "mirrors": true, "checksum": true, "timeoutMs": true, "cleanupOnFailure": true,
+	"autoMirror": true, "btPeers": true, "btListenPort": true, "autoProxy": true, "btFiles": true,
+	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "ed2kServers": true, "ed2kDhtNodes": true,
+	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
+	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
+}
+
+// validateServeRequest 校验 NDJSON 顶层字段与 options 字段；返回空串表示通过。
+func validateServeRequest(raw map[string]json.RawMessage) string {
+	for k := range raw {
+		if serveBinaryFields[k] {
+			return "NDJSON 只传控制信息：不支持内联二进制（data/content/bytes/torrent/torrentBase64/sha256Bytes）；请传本地文件路径（如 .torrent/.meta4 的绝对路径或 file:// URL），大块数据请用共享内存或文件描述符传递"
+		}
+	}
+	for k := range raw {
+		if !serveAllowedFields[k] {
+			return fmt.Sprintf("unknown field %q：NDJSON 只接受 op/id/url/urls/rate/options；二进制数据请走文件路径 / 共享内存 / 文件描述符", k)
+		}
+	}
+	if optRaw, ok := raw["options"]; ok && len(optRaw) > 0 && string(optRaw) != "null" {
+		var opts map[string]json.RawMessage
+		if err := json.Unmarshal(optRaw, &opts); err != nil {
+			return "options 必须是对象"
+		}
+		for k := range opts {
+			if !optionsAllowedFields[k] {
+				return fmt.Sprintf("unknown option %q", k)
+			}
+		}
+	}
+	return ""
+}
+
+// cmdRPC 启动 aria2 JSON-RPC 兼容层（独立 HTTP 服务；与 NDJSON serve 互不干扰）。
+// 安全约定：插件始终走 NDJSON over stdio；本层只为兼容 aria2 客户端生态，不启用任何鉴权加固（按需求）。
+func cmdRPC(args []string) int {
+	fs := flag.NewFlagSet("rpc", flag.ContinueOnError)
+	listen := fs.String("listen", "127.0.0.1:6800", "aria2 JSON-RPC listen address (HTTP)")
+	secret := fs.String("secret", "", "RPC secret (aria2 --rpc-secret style: token:<secret>)")
+	stateDir := fs.String("state", defaultStateDir(), "state dir")
+	maxConcurrent := fs.Int("max-concurrent", 0, "max concurrent tasks")
+	globalRate := fs.Int64("global-rate", 0, "global rate limit")
+	hostLimit := fs.Int("host-limit", 32, "per-host connection limit")
+	resume := fs.Bool("resume", false, "resume paused tasks on start")
+	rpcPrefixes := mirrorFlag{}
+	fs.Var(&rpcPrefixes, "mirror-prefix", "mirror prefix for autoMirror (repeatable)")
+	rpcOverseas := mirrorFlag{}
+	fs.Var(&rpcOverseas, "overseas-host", "host suffix routed via proxy when autoProxy (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	var srv *aria2.Server
+	eng := engine.NewWithConfig(*stateDir, engine.Config{
+		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
+		MirrorPrefixes: []string(rpcPrefixes), OverseasHosts: []string(rpcOverseas),
+	}, func(ev engine.Event) {
+		if srv != nil {
+			srv.HandleEvent(ev)
+		}
+	})
+	srv = aria2.NewServer(eng, aria2.Config{Listen: *listen, Secret: *secret, StateDir: *stateDir})
+	if *resume {
+		eng.ResumeAll()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Fprintf(os.Stderr, "dsh-dl rpc: aria2 JSON-RPC listening on http://%s/jsonrpc\n", *listen)
+	if err := srv.ListenAndServe(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "rpc:", err)
+		return 1
 	}
 	return 0
 }

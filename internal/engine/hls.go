@@ -75,6 +75,11 @@ func (e *Engine) fetchText(ctx context.Context, raws string, opts Options, clien
 }
 
 // parseHLS 解析 m3u8（媒体清单）。master 由 resolveHLSVariant 处理。
+const maxHLSSegments = 200000
+
+// maxLiveBytes 是 HLS 直播录制的大小上限（防无限增长）。
+const maxLiveBytes = 64 << 30
+
 func parseHLS(text string, baseURL string, seqBase int64) (*hlsPlaylist, error) {
 	lines := strings.Split(text, "\n")
 	pl := &hlsPlaylist{}
@@ -288,26 +293,34 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 		return err
 	}
 	if name == "" {
-		base := path.Base(finalURL)
+		base := sanitizeName(path.Base(finalURL))
 		base = strings.TrimSuffix(base, path.Ext(base))
-		if base == "" || base == "." || base == "/" {
+		base = sanitizeName(base)
+		if base == "" {
 			base = "video"
 		}
 		name = base + ".ts"
 	}
+	ts.mu.Lock()
+	ts.task.Name = name
+	ts.mu.Unlock()
+	name = e.reserveName(ts)
 	if !strings.Contains(text, "#EXT-X-ENDLIST") {
 		// 直播：没有 ENDLIST → 轮询 playlist 增量下载
 		return e.downloadHLSLive(ctx, ts, opts, client, text, finalURL, pl, dir, name)
 	}
 	finalPath := filepath.Join(dir, name)
 	partPath := finalPath + ".part"
+	if err := checkNoSymlink(partPath, finalPath); err != nil {
+		return err
+	}
 	ts.mu.Lock()
 	ts.task.Name = name
 	ts.task.Protocol = string(ProtocolHLS)
 	ts.done = 0
 	ts.mu.Unlock()
 
-	keyCache := map[string][]byte{}
+	keyCache := newHLSKeyCache()
 
 	// 并发下载到临时分片文件，再顺序拼接
 	workDir, err := os.MkdirTemp(dir, ".hls-*")
@@ -350,6 +363,9 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	}
 	if conns > len(entries) {
 		conns = len(entries)
+	}
+	if conns > 8 {
+		conns = 8 // 分片下载并发上限：避免大分片 × 多连接 OOM
 	}
 	for w := 0; w < conns; w++ {
 		wg.Add(1)
@@ -426,8 +442,29 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	return e.finalizeFile(ts, out, opts, partPath, finalPath)
 }
 
+// hlsKeyCache 是并发安全的 AES-128 key 缓存（多个分片 worker 共享）。
+type hlsKeyCache struct {
+	mu sync.Mutex
+	m  map[string][]byte
+}
+
+func newHLSKeyCache() *hlsKeyCache { return &hlsKeyCache{m: map[string][]byte{}} }
+
+func (c *hlsKeyCache) get(uri string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, ok := c.m[uri]
+	return b, ok
+}
+
+func (c *hlsKeyCache) put(uri string, b []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m[uri] = b
+}
+
 // hlsKeyBytes 取 AES-128 key（缓存）。
-func (e *Engine) hlsKeyBytes(ctx context.Context, opts Options, client *http.Client, cache map[string][]byte, k *hlsKey) ([]byte, error) {
+func (e *Engine) hlsKeyBytes(ctx context.Context, opts Options, client *http.Client, cache *hlsKeyCache, k *hlsKey) ([]byte, error) {
 	if k == nil || k.method == "" || k.method == "NONE" {
 		return nil, nil
 	}
@@ -437,7 +474,7 @@ func (e *Engine) hlsKeyBytes(ctx context.Context, opts Options, client *http.Cli
 	if k.uri == "" {
 		return nil, fmt.Errorf("HLS AES-128 key missing URI")
 	}
-	if b, ok := cache[k.uri]; ok {
+	if b, ok := cache.get(k.uri); ok {
 		return b, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.uri, nil)
@@ -460,12 +497,12 @@ func (e *Engine) hlsKeyBytes(ctx context.Context, opts Options, client *http.Cli
 	if len(b) != 16 {
 		return nil, fmt.Errorf("HLS key length %d (want 16)", len(b))
 	}
-	cache[k.uri] = b
+	cache.put(k.uri, b)
 	return b, nil
 }
 
 // hlsSegmentBytes 下载并（如需要）解密一个 HLS 分片，带重试。
-func (e *Engine) hlsSegmentBytes(ctx context.Context, opts Options, client *http.Client, keyCache map[string][]byte, uri string, key *hlsKey, seq int64, byteRange string) ([]byte, error) {
+func (e *Engine) hlsSegmentBytes(ctx context.Context, opts Options, client *http.Client, keyCache *hlsKeyCache, uri string, key *hlsKey, seq int64, byteRange string) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt <= opts.Retries; attempt++ {
 		if ctx.Err() != nil {
@@ -493,7 +530,7 @@ func (e *Engine) hlsSegmentBytes(ctx context.Context, opts Options, client *http
 		if derr != nil {
 			lastErr = retryable("%v", derr)
 		} else {
-			body, berr := io.ReadAll(io.LimitReader(newIdleTimeoutReader(resp.Body, DefaultIdleTimeout), 512<<20))
+			body, berr := io.ReadAll(io.LimitReader(newIdleTimeoutReader(resp.Body, DefaultIdleTimeout), 64<<20))
 			_ = resp.Body.Close()
 			if berr != nil {
 				lastErr = retryable("%v", berr)
@@ -532,6 +569,9 @@ func (e *Engine) hlsSegmentBytes(ctx context.Context, opts Options, client *http
 func (e *Engine) downloadHLSLive(ctx context.Context, ts *taskState, opts Options, client *http.Client, text, playlistURL string, pl *hlsPlaylist, dir, name string) error {
 	finalPath := filepath.Join(dir, name)
 	partPath := finalPath + ".part"
+	if err := checkNoSymlink(partPath, finalPath); err != nil {
+		return err
+	}
 	ts.mu.Lock()
 	ts.task.Name = name
 	ts.task.Protocol = string(ProtocolHLS)
@@ -547,7 +587,7 @@ func (e *Engine) downloadHLSLive(ctx context.Context, ts *taskState, opts Option
 	stop := e.startProgressTicker(ts)
 	defer stop()
 
-	keyCache := map[string][]byte{}
+	keyCache := newHLSKeyCache()
 	nextSeq := int64(0)
 	if len(pl.segments) > 0 {
 		nextSeq = pl.segments[0].seq
@@ -568,6 +608,9 @@ func (e *Engine) downloadHLSLive(ctx context.Context, ts *taskState, opts Option
 				return werr
 			}
 			pos += int64(len(data))
+			if pos > maxLiveBytes {
+				return fmt.Errorf("HLS live stream exceeds %d GiB limit", maxLiveBytes>>30)
+			}
 			ts.mu.Lock()
 			ts.done = pos
 			ts.mu.Unlock()

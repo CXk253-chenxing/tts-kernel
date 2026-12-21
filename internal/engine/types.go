@@ -16,37 +16,42 @@ const (
 
 // Options 是创建任务时的参数（后续可通过 Patch 修改部分字段）。
 type Options struct {
-	Connections      int               `json:"connections"`
-	MinSegmentSize   int64             `json:"minSegmentSize"`
-	SpeedLimit       int64             `json:"speedLimit"` // 字节/秒，0 不限
-	SHA256           string            `json:"sha256,omitempty"`
-	Retries          int               `json:"retries"`
-	Dir              string            `json:"dir"`
-	Name             string            `json:"name,omitempty"`
-	Headers          map[string]string `json:"headers,omitempty"`
-	Proxy            string            `json:"proxy,omitempty"`
-	UserAgent        string            `json:"userAgent,omitempty"`
-	Priority         int               `json:"priority,omitempty"`
-	VerifyResume     bool              `json:"verifyResume,omitempty"`
-	Mirrors          []string          `json:"mirrors,omitempty"`
-	Checksum         string            `json:"checksum,omitempty"`  // 裸 hex / algo:hex / SRI（md5.sha1/sha256/sha512）
-	TimeoutMs        int64             `json:"timeoutMs,omitempty"` // 单任务超时
-	CleanupOnFailure bool              `json:"cleanupOnFailure,omitempty"`
-	AutoMirror       bool              `json:"autoMirror,omitempty"`
-	BTPeers          []string          `json:"btPeers,omitempty"`          // 手动 peer "host:port"
-	BTListenPort     int               `json:"btListenPort,omitempty"`     // 0 = 随机
-	AutoProxy        bool              `json:"autoProxy,omitempty"`        // 境外走代理、境内直连
-	BTFiles          []int             `json:"btFiles,omitempty"`          // 只下载这些文件（默认全部）
-	BTSeed           bool              `json:"btSeed,omitempty"`           // 下载完成后做种
-	BTSeedTimeMs     int64             `json:"btSeedTimeMs,omitempty"`     // 做种时长（0=不限，靠 ratio）
-	BTSeedRatio      float64           `json:"btSeedRatio,omitempty"`      // 分享率达到即停（0=默认 1.0）
-	ED2KServers      []string          `json:"ed2kServers,omitempty"`      // ED2K server 列表（空 = 默认）
-	ED2KDHTNodes     []string          `json:"ed2kDhtNodes,omitempty"`     // ED2K DHT bootstrap 节点
-	HTTP2            bool              `json:"http2,omitempty"`            // 允许 HTTP/2（默认 HTTP/1.1：并发 Range 更快）
-	ED2KServerMetURL string            `json:"ed2kServerMetURL,omitempty"` // 默认 upd.emule-security.org/server.met
-	ED2KNodesDatURL  string            `json:"ed2kNodesDatURL,omitempty"`  // 默认 upd.emule-security.org/nodes.dat
-	MaxBandwidth     int64             `json:"maxBandwidth,omitempty"`     // HLS 选码率/DASH 选表示时的带宽上限（bps，0=最高）
-	HTTPMode         string            `json:"httpMode,omitempty"`         // HTTP 协议：空/auto=按测速自动选，h2=强制 HTTP/2，h1=强制 HTTP/1.1
+	Connections              int               `json:"connections"`
+	MinSegmentSize           int64             `json:"minSegmentSize"`
+	SpeedLimit               int64             `json:"speedLimit"` // 字节/秒，0 不限
+	SHA256                   string            `json:"sha256,omitempty"`
+	Retries                  int               `json:"retries"`
+	Dir                      string            `json:"dir"`
+	Name                     string            `json:"name,omitempty"`
+	Headers                  map[string]string `json:"headers,omitempty"`
+	Proxy                    string            `json:"proxy,omitempty"`
+	UserAgent                string            `json:"userAgent,omitempty"`
+	Priority                 int               `json:"priority,omitempty"`
+	VerifyResume             bool              `json:"verifyResume,omitempty"`
+	Mirrors                  []string          `json:"mirrors,omitempty"`
+	Checksum                 string            `json:"checksum,omitempty"`  // 裸 hex / algo:hex / SRI（md5.sha1/sha256/sha512）
+	TimeoutMs                int64             `json:"timeoutMs,omitempty"` // 单任务超时
+	CleanupOnFailure         bool              `json:"cleanupOnFailure,omitempty"`
+	AutoMirror               bool              `json:"autoMirror,omitempty"`
+	BTPeers                  []string          `json:"btPeers,omitempty"`                  // 手动 peer "host:port"
+	BTListenPort             int               `json:"btListenPort,omitempty"`             // 0 = 随机
+	AutoProxy                bool              `json:"autoProxy,omitempty"`                // 境外走代理、境内直连
+	BTFiles                  []int             `json:"btFiles,omitempty"`                  // 只下载这些文件（默认全部）
+	BTSeed                   bool              `json:"btSeed,omitempty"`                   // 下载完成后做种
+	BTSeedTimeMs             int64             `json:"btSeedTimeMs,omitempty"`             // 做种时长（0=不限，靠 ratio）
+	BTSeedRatio              float64           `json:"btSeedRatio,omitempty"`              // 分享率达到即停（0=默认 1.0）
+	ED2KServers              []string          `json:"ed2kServers,omitempty"`              // ED2K server 列表（空 = 默认）
+	ED2KDHTNodes             []string          `json:"ed2kDhtNodes,omitempty"`             // ED2K DHT bootstrap 节点
+	HTTP2                    bool              `json:"http2,omitempty"`                    // 允许 HTTP/2（默认 HTTP/1.1：并发 Range 更快）
+	ED2KServerMetURL         string            `json:"ed2kServerMetURL,omitempty"`         // 默认 upd.emule-security.org/server.met
+	ED2KNodesDatURL          string            `json:"ed2kNodesDatURL,omitempty"`          // 默认 upd.emule-security.org/nodes.dat
+	MaxBandwidth             int64             `json:"maxBandwidth,omitempty"`             // HLS 选码率/DASH 选表示时的带宽上限（bps，0=最高）
+	HTTPMode                 string            `json:"httpMode,omitempty"`                 // HTTP 协议：空/auto=按测速自动选，h2=强制 HTTP/2，h1=强制 HTTP/1.1
+	SSHHostKey               string            `json:"sshHostKey,omitempty"`               // SFTP 主机公钥（authorized_keys 行 / SHA256 指纹）
+	SSHKnownHosts            string            `json:"sshKnownHosts,omitempty"`            // known_hosts 路径（默认 ~/.ssh/known_hosts）
+	SSHInsecureIgnoreHostKey bool              `json:"sshInsecureIgnoreHostKey,omitempty"` // 显式关闭 SFTP 主机密钥校验（不推荐，仅测试）
+
+	originHost string // 内部：任务主 URL 的 host（用于跨域时过滤敏感请求头，不序列化）
 }
 
 // Segment 是一段连续的下载区间。Done 表示从 Begin 起已写入的字节数。

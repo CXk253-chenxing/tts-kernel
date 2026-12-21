@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -13,7 +15,43 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
+
+// sftpHostKeyCallback 校验 SFTP 主机公钥（防 MITM）：
+//   - opts.SSHInsecureIgnoreHostKey=true → 显式关闭（不推荐，仅测试/受控环境）
+//   - opts.SSHHostKey 非空 → 精确匹配 authorized_keys 行或 SHA256 指纹
+//   - 否则用 known_hosts（opts.SSHKnownHosts，默认 ~/.ssh/known_hosts）校验，找不到条目即拒绝
+func sftpHostKeyCallback(opts Options) (ssh.HostKeyCallback, error) {
+	if opts.SSHInsecureIgnoreHostKey {
+		return ssh.InsecureIgnoreHostKey(), nil
+	}
+	if want := strings.TrimSpace(opts.SSHHostKey); want != "" {
+		return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			gotLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+			gotFp := ssh.FingerprintSHA256(key)
+			gotB64 := base64.StdEncoding.EncodeToString(key.Marshal())
+			if want == gotLine || want == gotFp || want == gotB64 || want == strings.TrimSpace(key.Type()+" "+gotB64) {
+				return nil
+			}
+			return fmt.Errorf("sftp host key mismatch for %s (got %s)", hostname, gotFp)
+		}, nil
+	}
+	path := opts.SSHKnownHosts
+	if path == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, ".ssh", "known_hosts")
+		}
+	}
+	if path == "" {
+		return nil, fmt.Errorf("sftp: no known_hosts file; set sshKnownHosts / sshHostKey (or sshInsecureIgnoreHostKey=true to disable verification)")
+	}
+	cb, err := knownhosts.New(path)
+	if err != nil {
+		return nil, fmt.Errorf("sftp: load known_hosts %s: %w", path, err)
+	}
+	return cb, nil
+}
 
 func dialSFTP(ctx context.Context, u *url.URL, opts Options) (*ssh.Client, *sftp.Client, error) {
 	addr := u.Host
@@ -35,6 +73,16 @@ func dialSFTP(ctx context.Context, u *url.URL, opts Options) (*ssh.Client, *sftp
 		keyPath = opts.Headers["X-SSH-Key"]
 	}
 	if keyPath != "" {
+		fi, serr := os.Stat(keyPath)
+		if serr != nil {
+			return nil, nil, fmt.Errorf("read ssh key: %w", serr)
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, nil, fmt.Errorf("ssh key must be a regular file: %s", keyPath)
+		}
+		if fi.Size() > 64<<10 {
+			return nil, nil, fmt.Errorf("ssh key file too large: %s", keyPath)
+		}
 		raw, err := os.ReadFile(keyPath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read ssh key: %w", err)
@@ -48,10 +96,14 @@ func dialSFTP(ctx context.Context, u *url.URL, opts Options) (*ssh.Client, *sftp
 	if len(auths) == 0 {
 		return nil, nil, fmt.Errorf("sftp needs password in URL or ?key=/path/to/key")
 	}
+	hostKeyCB, hkErr := sftpHostKeyCallback(opts)
+	if hkErr != nil {
+		return nil, nil, hkErr
+	}
 	cfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            auths,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCB,
 		Timeout:         20 * time.Second,
 	}
 	sshConn, err := ssh.Dial("tcp", addr, cfg)
@@ -91,13 +143,20 @@ func (e *Engine) downloadSFTP(ctx context.Context, ts *taskState, opts Options) 
 		return fmt.Errorf("sftp url has no path")
 	}
 	if name == "" {
-		name = path.Base(remotePath)
-		if name == "/" || name == "." || name == "" {
+		name = sanitizeName(path.Base(remotePath))
+		if name == "" {
 			name = "download.bin"
 		}
 	}
+	ts.mu.Lock()
+	ts.task.Name = name
+	ts.mu.Unlock()
+	name = e.reserveName(ts)
 	finalPath := filepath.Join(dir, name)
 	partPath := finalPath + ".part"
+	if err := checkNoSymlink(partPath, finalPath); err != nil {
+		return err
+	}
 
 	fi, statErr := sc.Stat(remotePath)
 	var size int64 = -1

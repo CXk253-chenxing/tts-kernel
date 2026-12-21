@@ -14,6 +14,9 @@ func PlanSegments(total int64, connections int, minSeg int64) []Segment {
 	if connections < 1 {
 		connections = 1
 	}
+	if connections > 64 {
+		connections = 64 // 上限 64：避免超大连接数导致分段规划 OOM
+	}
 	connCount := int64(connections)
 	if minSeg < 1 {
 		minSeg = 1

@@ -86,13 +86,13 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	}
 	if opts.Proxy == "" {
 		if !useH2 {
-			return &http.Client{Transport: src}
+			return withRedirectPolicy(&http.Client{Transport: src})
 		}
-		return httpClient
+		return withRedirectPolicy(httpClient)
 	}
 	u, err := url.Parse(opts.Proxy)
 	if err != nil {
-		return &http.Client{Transport: src}
+		return withRedirectPolicy(&http.Client{Transport: src})
 	}
 	clone := src.Clone()
 	if opts.AutoProxy {
@@ -118,23 +118,55 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	} else {
 		clone.Proxy = http.ProxyURL(u)
 	}
-	return &http.Client{Transport: clone}
+	return withRedirectPolicy(&http.Client{Transport: clone})
+}
+
+// sensitiveHeader 返回该请求头是否属于「不应发给第三方主机」的敏感头。
+func sensitiveHeader(lk string) bool {
+	switch lk {
+	case "authorization", "cookie", "proxy-authorization", "x-ssh-key", "x-api-key", "x-auth-token":
+		return true
+	}
+	return false
 }
 
 // applyHeaders 把任务级请求头/UA 应用到请求上；Range / If-Range / Accept-Encoding 由内核控制。
+// 子请求（HLS 分片/密钥、DASH 分片、Metalink 镜像等）指向与任务主 URL 不同的 host 时，
+// 不发送敏感头（Cookie/Authorization/Proxy-Authorization/X-SSH-Key 等），避免凭据外泄。
 func applyHeaders(req *http.Request, opts Options) {
 	ua := opts.UserAgent
 	if ua == "" {
 		ua = userAgent
 	}
 	req.Header.Set("User-Agent", ua)
+	sameHost := opts.originHost == "" || req.URL == nil || req.URL.Host == opts.originHost
 	for k, v := range opts.Headers {
 		lk := strings.ToLower(k)
 		if lk == "range" || lk == "if-range" || lk == "accept-encoding" {
 			continue
 		}
+		if !sameHost && sensitiveHeader(lk) {
+			continue
+		}
 		req.Header.Set(k, v)
 	}
+}
+
+// withRedirectPolicy 给 HTTP 客户端加统一重定向策略：最多 10 跳；跨 host 重定向时剥离敏感头。
+func withRedirectPolicy(c *http.Client) *http.Client {
+	clone := *c
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+			for _, k := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-SSH-Key", "X-Api-Key", "X-Auth-Token"} {
+				req.Header.Del(k)
+			}
+		}
+		return nil
+	}
+	return &clone
 }
 
 // http1Transport 与默认 transport 相同，但禁用 HTTP/2（用于对照/兼容某些 CDN）。
@@ -300,13 +332,61 @@ func filenameFromDisposition(v string) string {
 	return ""
 }
 
+var windowsReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// sanitizeName 把任意字符串清洗成跨平台安全的纯文件名：
+//   - 去掉路径（/ 与 \ 都按分隔符处理）；
+//   - 去掉控制字符与 Windows 非法字符 <>:"|?*（替换为 _）；
+//   - 去掉末尾的点/空格（Windows 会归一化）；
+//   - Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）加前缀 _；
+//   - 空、.、.. 返回 ""。
 func sanitizeName(name string) string {
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
 	name = strings.TrimSpace(name)
 	if name == "." || name == "/" || name == ".." || name == "" {
 		return ""
 	}
+	var b strings.Builder
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"|?*`, r) {
+			b.WriteRune('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	name = strings.TrimSpace(strings.TrimRight(b.String(), ". "))
+	if name == "" || name == "." || name == ".." {
+		return ""
+	}
+	base := strings.ToUpper(name)
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	if windowsReservedNames[base] {
+		name = "_" + name
+	}
 	return name
+}
+
+// checkNoSymlink 拒绝通过符号链接写入（防止 part/final 指向 dir 之外）。
+func checkNoSymlink(paths ...string) error {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through symlink: %s", p)
+		}
+	}
+	return nil
 }
 
 func nameFromURL(rawURL string) string {
@@ -342,6 +422,9 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	t := ts.task
 	opts := t.Options
 	ts.mu.Unlock()
+	if u, err := url.Parse(t.URL); err == nil {
+		opts.originHost = u.Host // 敏感头只发给任务主 URL 的 host
+	}
 
 	switch proto := DetectProtocol(t.URL); proto {
 	case ProtocolFTP, ProtocolFTPS:
@@ -461,6 +544,10 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	}
 	finalPath := filepath.Join(ts.task.Dir, ts.task.Name)
 	partPath := finalPath + ".part"
+	if err := checkNoSymlink(partPath, finalPath); err != nil {
+		ts.mu.Unlock()
+		return err
+	}
 	ts.task.Status = StatusDownloading
 	ts.mu.Unlock()
 

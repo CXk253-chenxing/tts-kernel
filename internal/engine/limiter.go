@@ -22,6 +22,13 @@ func NewLimiter(rate int64) *Limiter {
 	return l
 }
 
+// Rate 返回当前限速（字节/秒，0 = 不限）。
+func (l *Limiter) Rate() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return int64(l.rate)
+}
+
 func (l *Limiter) SetRate(rate int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

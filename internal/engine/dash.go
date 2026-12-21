@@ -180,6 +180,9 @@ func dashTemplate(tpl string, rep mpdRep, num, timeVal int64) (string, error) {
 		if strings.HasPrefix(fmtSpec, "%") && strings.HasSuffix(fmtSpec, "d") {
 			width, werr := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(fmtSpec, "%"), "d"))
 			if werr == nil {
+				if width > 12 {
+					width = 12 // 防止 $Number%099999999d$ 之类造成 OOM
+				}
 				for len(text) < width {
 					text = "0" + text
 				}
@@ -191,6 +194,8 @@ func dashTemplate(tpl string, rep mpdRep, num, timeVal int64) (string, error) {
 }
 
 // resolveSegRefs 计算 SegmentTemplate 的 (number, time) 序列（支持 SegmentTimeline / $Time$）。
+const maxDASHSegments = 200000
+
 func resolveSegRefs(t *mpdSegTemplate, hasDur bool, durationSecs float64) (nums []int64, times []int64, err error) {
 	start := t.StartNumber
 	if start == 0 {
@@ -214,20 +219,35 @@ func resolveSegRefs(t *mpdSegTemplate, hasDur bool, durationSecs float64) (nums 
 			if s.D <= 0 {
 				return nil, nil, fmt.Errorf("SegmentTimeline S@d missing")
 			}
+			if s.R > maxDASHSegments {
+				return nil, nil, fmt.Errorf("SegmentTimeline S@r too large (%d)", s.R)
+			}
 			if s.R < 0 {
 				if !hasMax {
 					return nil, nil, fmt.Errorf("SegmentTimeline S@r=-1 requires mediaPresentationDuration")
 				}
 				for cur < maxTime {
+					if len(nums) >= maxDASHSegments {
+						return nil, nil, fmt.Errorf("DASH playlist has too many segments (limit %d)", maxDASHSegments)
+					}
 					nums = append(nums, start+int64(len(nums)))
 					times = append(times, cur)
+					if cur+s.D < cur {
+						return nil, nil, fmt.Errorf("SegmentTimeline time overflow")
+					}
 					cur += s.D
 				}
 				continue
 			}
 			for r := int64(0); r <= s.R; r++ {
+				if len(nums) >= maxDASHSegments {
+					return nil, nil, fmt.Errorf("DASH playlist has too many segments (limit %d)", maxDASHSegments)
+				}
 				nums = append(nums, start+int64(len(nums)))
 				times = append(times, cur)
+				if cur+s.D < cur {
+					return nil, nil, fmt.Errorf("SegmentTimeline time overflow")
+				}
 				cur += s.D
 			}
 		}
@@ -243,6 +263,9 @@ func resolveSegRefs(t *mpdSegTemplate, hasDur bool, durationSecs float64) (nums 
 	count := int64(durationSecs*float64(ts)/float64(t.Duration) + 0.999)
 	if count <= 0 {
 		return nil, nil, fmt.Errorf("DASH segment count is zero")
+	}
+	if count > maxDASHSegments {
+		return nil, nil, fmt.Errorf("DASH segment count too large (%d, limit %d)", count, maxDASHSegments)
 	}
 	for n := int64(0); n < count; n++ {
 		nums = append(nums, start+n)
@@ -484,15 +507,23 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 			plan = audio
 		}
 		if name == "" {
-			base := path.Base(finalURL)
+			base := sanitizeName(path.Base(finalURL))
 			base = strings.TrimSuffix(base, path.Ext(base))
-			if base == "" || base == "." || base == "/" {
+			base = sanitizeName(base)
+			if base == "" {
 				base = "video"
 			}
 			name = base + ".mp4"
 		}
+		ts.mu.Lock()
+		ts.task.Name = name
+		ts.mu.Unlock()
+		name = e.reserveName(ts)
 		finalPath := filepath.Join(dir, name)
 		partPath := finalPath + ".part"
+		if err := checkNoSymlink(partPath, finalPath); err != nil {
+			return err
+		}
 		ts.mu.Lock()
 		ts.task.Name = name
 		ts.task.Protocol = string(ProtocolDASH)
@@ -518,15 +549,26 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	}
 
 	// 双轨（video + audio）
-	base := name
+	base := sanitizeName(name)
 	if base == "" {
-		b := path.Base(finalURL)
+		b := sanitizeName(path.Base(finalURL))
 		base = strings.TrimSuffix(b, path.Ext(b))
-		if base == "" || base == "." || base == "/" {
+		if base == "" {
 			base = "video"
 		}
 	}
-	baseNoExt := strings.TrimSuffix(base, filepath.Ext(base))
+	baseNoExt := sanitizeName(strings.TrimSuffix(base, filepath.Ext(base)))
+	if baseNoExt == "" {
+		baseNoExt = "video"
+	}
+	// 避免覆盖同名文件：为 mp4 预留名字
+	ts.mu.Lock()
+	ts.task.Name = baseNoExt + ".mp4"
+	ts.mu.Unlock()
+	reservedMp4 := e.reserveName(ts)
+	if strings.HasSuffix(reservedMp4, ".mp4") {
+		baseNoExt = strings.TrimSuffix(reservedMp4, ".mp4")
+	}
 	workDir, err := os.MkdirTemp(dir, ".dash-av-*")
 	if err != nil {
 		return err
@@ -556,13 +598,24 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	ts.done = totalBytes
 	ts.mu.Unlock()
 
-	// 优先 ffmpeg 合成
+	// 优先 ffmpeg 合成（输出到临时文件，成功后再原子改名；禁止读 stdin、限制协议）
 	if ffmpeg, lerr := exec.LookPath("ffmpeg"); lerr == nil {
 		intro := filepath.Join(dir, baseNoExt+".mp4")
-		cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-i", vPath, "-i", aPath, "-c", "copy", "-movflags", "+faststart", intro)
+		introTmp := filepath.Join(dir, baseNoExt+".ffmpeg.tmp")
+		if err := checkNoSymlink(intro, introTmp); err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+			"-protocol_whitelist", "file,pipe", "-i", vPath, "-i", aPath, "-c", "copy", "-movflags", "+faststart", introTmp)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		if cerr := cmd.Run(); cerr == nil {
+		ffErr := cmd.Run()
+		if ffErr == nil {
+			ffErr = os.Rename(introTmp, intro)
+		} else {
+			_ = os.Remove(introTmp)
+		}
+		if ffErr == nil {
 			if st, serr := os.Stat(intro); serr == nil {
 				ts.mu.Lock()
 				ts.task.Name = baseNoExt + ".mp4"
@@ -587,8 +640,16 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	}
 
 	// 没有 ffmpeg（或合成失败）：保留分离的两条轨
-	vFinal := filepath.Join(dir, baseNoExt+".video.mp4")
-	aFinal := filepath.Join(dir, baseNoExt+".audio.m4a")
+	ts.mu.Lock()
+	ts.task.Name = baseNoExt + ".video.mp4"
+	ts.mu.Unlock()
+	vName := e.reserveName(ts)
+	vFinal := filepath.Join(dir, vName)
+	aBase := strings.TrimSuffix(vName, ".video.mp4")
+	aFinal := filepath.Join(dir, aBase+".audio.m4a")
+	if err := checkNoSymlink(vFinal, aFinal); err != nil {
+		return err
+	}
 	if err := os.Rename(vPath, vFinal); err != nil {
 		return err
 	}
@@ -637,6 +698,9 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 	}
 	if conns > len(uris) {
 		conns = len(uris)
+	}
+	if conns > 8 {
+		conns = 8 // 分片并发上限：避免大分片 × 多连接 OOM
 	}
 	for w := 0; w < conns; w++ {
 		wg.Add(1)
@@ -722,7 +786,7 @@ func (e *Engine) fetchSmall(ctx context.Context, rawURL string, opts Options, cl
 		if derr != nil {
 			lastErr = retryable("%v", derr)
 		} else {
-			body, berr := io.ReadAll(io.LimitReader(newIdleTimeoutReader(resp.Body, DefaultIdleTimeout), 512<<20))
+			body, berr := io.ReadAll(io.LimitReader(newIdleTimeoutReader(resp.Body, DefaultIdleTimeout), 64<<20))
 			_ = resp.Body.Close()
 			if berr != nil {
 				lastErr = retryable("%v", berr)

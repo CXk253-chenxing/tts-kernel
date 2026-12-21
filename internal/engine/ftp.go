@@ -96,13 +96,20 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 		return fmt.Errorf("ftp url has no path")
 	}
 	if name == "" {
-		name = path.Base(remotePath)
-		if name == "/" || name == "." || name == "" {
+		name = sanitizeName(path.Base(remotePath))
+		if name == "" {
 			name = "download.bin"
 		}
 	}
+	ts.mu.Lock()
+	ts.task.Name = name
+	ts.mu.Unlock()
+	name = e.reserveName(ts)
 	finalPath := filepath.Join(dir, name)
 	partPath := finalPath + ".part"
+	if err := checkNoSymlink(partPath, finalPath); err != nil {
+		return err
+	}
 
 	size, sizeErr := conn.FileSize(remotePath)
 	ts.mu.Lock()

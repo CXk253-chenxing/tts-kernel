@@ -153,7 +153,7 @@ func TestFTPDownload(t *testing.T) {
 
 // ---- 最小 SSH/SFTP 测试服务器 ----
 
-func startSFTPServer(t *testing.T, user, pass string) (string, func()) {
+func startSFTPServer(t *testing.T, user, pass string) (string, string, func()) {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -172,6 +172,7 @@ func startSFTPServer(t *testing.T, user, pass string) (string, func()) {
 		},
 	}
 	cfg.AddHostKey(signer)
+	pubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +218,7 @@ func startSFTPServer(t *testing.T, user, pass string) (string, func()) {
 			}(c)
 		}
 	}()
-	return ln.Addr().String(), func() { _ = ln.Close() }
+	return ln.Addr().String(), pubLine, func() { _ = ln.Close() }
 }
 
 func TestSFTPDownload(t *testing.T) {
@@ -228,12 +229,12 @@ func TestSFTPDownload(t *testing.T) {
 	if err := os.WriteFile(src, payload, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	addr, stop := startSFTPServer(t, "u", "p")
+	addr, pubLine, stop := startSFTPServer(t, "u", "p")
 	defer stop()
 	eng := New(t.TempDir(), nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1})
+	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHHostKey: pubLine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,5 +248,48 @@ func TestSFTPDownload(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
 	if shaOf(got) != shaOf(payload) {
 		t.Fatal("sftp content mismatch")
+	}
+}
+
+func TestSFTPHostKeyVerification(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "blob.bin")
+	if err := os.WriteFile(src, makePayload(64<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addr, pubLine, stop := startSFTPServer(t, "u", "p")
+	defer stop()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 没有 known_hosts、没有 sshHostKey → 必须拒绝（防 MITM）
+	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHKnownHosts: filepath.Join(t.TempDir(), "no-such-known-hosts")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, _ := eng.Wait(ctx, task.ID)
+	if done.Status != StatusFailed || !strings.Contains(done.Error, "known_hosts") {
+		t.Fatalf("expected host key rejection, got status=%s err=%q", done.Status, done.Error)
+	}
+	// 错误的主机公钥 → 拒绝
+	other := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	task2, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHHostKey: other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done2, _ := eng.Wait(ctx, task2.ID)
+	if done2.Status != StatusFailed || !strings.Contains(done2.Error, "mismatch") {
+		t.Fatalf("expected host key mismatch, got status=%s err=%q", done2.Status, done2.Error)
+	}
+	// 正确的主机公钥 → 成功
+	task3, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHHostKey: pubLine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done3, _ := eng.Wait(ctx, task3.ID)
+	if done3.Status != StatusCompleted {
+		t.Fatalf("expected success with correct host key, got status=%s err=%q", done3.Status, done3.Error)
 	}
 }

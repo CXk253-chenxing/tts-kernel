@@ -77,7 +77,15 @@ func (e *Engine) downloadED2K(ctx context.Context, ts *taskState, opts Options) 
 		client.Close()
 	}()
 
-	tmpDir, _ := os.MkdirTemp("", "dsh-dl-ed2k-*")
+	// 库会按链接里的文件名直接 filepath.Join(dir, name) 落盘：名字必须本身是安全纯文件名，
+	// 不能含路径分隔符 / ..（否则可能写出 dir 之外）。
+	if rawName := ed2kRawLinkName(rawURL); rawName == "" || sanitizeName(rawName) != rawName {
+		return fmt.Errorf("unsafe ed2k file name %q (must be a plain file name)", rawName)
+	}
+	tmpDir, terr := os.MkdirTemp("", "dsh-dl-ed2k-*")
+	if terr != nil {
+		return fmt.Errorf("ed2k temp dir: %w", terr)
+	}
 	defer os.RemoveAll(tmpDir)
 	httpClient := e.clientFor(opts)
 
@@ -120,8 +128,8 @@ func (e *Engine) downloadED2K(ctx context.Context, ts *taskState, opts Options) 
 	if err != nil {
 		return err
 	}
-	name := filepath.Base(filePath)
-	if name == "." || name == "/" || name == "" {
+	name := sanitizeName(filepath.Base(filePath))
+	if name == "" {
 		name = "ed2k-download.bin"
 	}
 	total := handle.GetSize()

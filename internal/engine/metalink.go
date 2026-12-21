@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -78,10 +79,16 @@ func ParseMetalink(data []byte) ([]metalinkFile, error) {
 		}
 		sort.SliceStable(urls, func(i, j int) bool { return urls[i].priority < urls[j].priority })
 		for _, x := range urls {
+			if len(mf.URLs) >= 20 {
+				break // 每个文件最多 20 个镜像
+			}
 			mf.URLs = append(mf.URLs, x.url)
 		}
 		if len(mf.URLs) == 0 {
 			continue
+		}
+		if len(files) >= 100 {
+			return nil, fmt.Errorf("metalink has too many files (limit 100)")
 		}
 		files = append(files, mf)
 	}
@@ -94,21 +101,28 @@ func ParseMetalink(data []byte) ([]metalinkFile, error) {
 // AddMetalink 拉取并解析 Metalink 文档，为其中每个文件建一个任务。
 // 第一个 <url> 作主源，其余作镜像；优先使用 sha-256 校验。
 func (e *Engine) AddMetalink(ctx context.Context, rawURL string, opts Options) ([]*Task, error) {
-	client := e.clientFor(opts)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
+	var data []byte
+	var err error
+	if p, ok := localPath(rawURL); ok {
+		// 本地 .meta4：文件路径直接读，不走 base64/JSON
+		data, err = os.ReadFile(p)
+	} else {
+		client := e.clientFor(opts)
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		applyHeaders(req, opts)
+		resp, derr := client.Do(req)
+		if derr != nil {
+			return nil, fmt.Errorf("fetch metalink: %w", derr)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		}
+		data, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	}
-	applyHeaders(req, opts)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch metalink: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
 	}

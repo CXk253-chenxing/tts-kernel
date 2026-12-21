@@ -1,7 +1,18 @@
 # dsh-dl —— DSH 下载内核（Go）
 
-> 给 DSH 下载插件用的独立下载内核（sidecar，NDJSON over stdio）；Go 单二进制。当前版本 **v0.5.5**（与插件 0.5.6+ 对应）。
+> 给 DSH 下载插件用的独立下载内核（sidecar，NDJSON over stdio）；Go 单二进制。当前版本 **v0.6.0**（与插件 0.6.0+ 对应）。
 > 配套插件：[CXk253-chenxing/dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download)（宿主 + UI，Rust 工具 `dsh-dl-rs`）。
+
+## v0.6.0 变更
+
+- **aria2 JSON-RPC 兼容层（新增 `dsh-dl rpc` 子命令）**：原生 HTTP `/jsonrpc`（默认 `127.0.0.1:6800`），实现 aria2 常用方法
+  （`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等），
+  兼容 AriaNg 等客户端；**独立进程/独立命令**，`serve`（NDJSON over stdio）绝不启用它，两种协议互不干扰。
+- **NDJSON 协议防呆**：`serve` 拒绝内联二进制负载（`data`/`content`/`bytes`/`torrent`/`torrentBase64`/`sha256Bytes`）；
+  本地 `.torrent` / `.meta4` 直接用文件路径（绝对路径或 `file://` URL）传入，不把二进制塞进 JSON；协议细节见 `docs/ndjson-protocol.md`。
+- 引擎新增：`RemoveResult` / `PurgeResults` / `SetMaxConcurrent` / `SetTaskRate` / `GlobalRate`（供 RPC 层使用，NDJSON 协议不变）。
+- **安全加固（子代理审查后补）**：SFTP 主机密钥校验（`sshHostKey`/`sshKnownHosts`/`sshInsecureIgnoreHostKey`，默认拒绝未知主机，known_hosts 校验）；ED2K 链接名在入库前校验、FTP/SFTP/HLS/DASH 派生名统一清洗；写入前 `checkNoSymlink` 拒绝符号链接；跨主机子请求（HLS 分片/密钥、DASH 分片、Metalink 镜像）不发送 Cookie/Authorization/X-SSH-Key 等敏感头，重定向最多 10 跳并跨域剥离敏感头；HLS/DASH 分片数/单分片大小/并发上限（防 OOM 与无限直播）、DASH `%0Nd` 宽度与 `S@r` 上限；ffmpeg 输出临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；状态文件 0600；连接数上限 64；NDJSON 字段/options 白名单与 URL 数量/长度上限；Metalink 文件数/镜像数上限；SSH 私钥文件仅允许普通文件且 ≤64KB。
+- 测试：`internal/aria2` 4 个用例 + 新增安全用例（路径遍历/符号链接/Windows 名/NDJSON 白名单/头过滤/DASH 上限/SFTP 主机密钥）；全部测试通过。
 
 ## v0.5.5 变更
 
