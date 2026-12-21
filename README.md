@@ -11,9 +11,10 @@
 - **NDJSON 协议防呆**：`serve` 拒绝内联二进制负载（`data`/`content`/`bytes`/`torrent`/`torrentBase64`/`sha256Bytes`）；
   本地 `.torrent` / `.meta4` 直接用文件路径（绝对路径或 `file://` URL）传入，不把二进制塞进 JSON；协议细节见 `docs/ndjson-protocol.md`。
 - 引擎新增：`RemoveResult` / `PurgeResults` / `SetMaxConcurrent` / `SetTaskRate` / `GlobalRate`（供 RPC 层使用，NDJSON 协议不变）。
-- **安全加固（子代理审查后补）**：SFTP 主机密钥校验（`sshHostKey`/`sshKnownHosts`/`sshInsecureIgnoreHostKey`，默认拒绝未知主机，known_hosts 校验）；ED2K 链接名在入库前校验、FTP/SFTP/HLS/DASH 派生名统一清洗；写入前 `checkNoSymlink` 拒绝符号链接；跨主机子请求（HLS 分片/密钥、DASH 分片、Metalink 镜像）不发送 Cookie/Authorization/X-SSH-Key 等敏感头，重定向最多 10 跳并跨域剥离敏感头；HLS/DASH 分片数/单分片大小/并发上限（防 OOM 与无限直播）、DASH `%0Nd` 宽度与 `S@r` 上限；ffmpeg 输出临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；状态文件 0600；连接数上限 64；NDJSON 字段/options 白名单与 URL 数量/长度上限；Metalink 文件数/镜像数上限；SSH 私钥文件仅允许普通文件且 ≤64KB。
+- **安全加固（子代理审查后补）**：SFTP 主机密钥校验（`sshHostKey`/`sshKnownHosts`/`sshInsecureIgnoreHostKey`；未显式配置时默认兼容不校验，显式配置后严格校验）；ED2K 链接名在入库前校验、FTP/SFTP/HLS/DASH 派生名统一清洗；写入前 `checkNoSymlink` 拒绝符号链接；跨主机子请求（HLS 分片/密钥、DASH 分片、Metalink 镜像）不发送 Cookie/Authorization/X-SSH-Key 等敏感头，重定向最多 10 跳并跨域剥离敏感头；HLS/DASH 分片数/单分片大小/并发上限（防 OOM 与无限直播）、DASH `%0Nd` 宽度与 `S@r` 上限；ffmpeg 输出临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；状态文件 0600；连接数上限 64；NDJSON 字段/options 白名单与 URL 数量/长度上限；Metalink 文件数/镜像数上限；SSH 私钥文件仅允许普通文件且 ≤64KB。
 - **速度显示平滑**：进度事件用 ~2s 滑动窗口计算速度（避免单个 250ms tick 无新字节时速度突然清零）；magnet 的手动 `btPeers` 提前到等待 metadata 之前加入（修复 magnet 无 peer 卡住）。
 - **功能优先**：SFTP 未显式配置 `sshHostKey`/`sshKnownHosts` 时默认兼容旧行为（不校验主机密钥）；显式配置才严格校验。
+- **取消/重试安全**：恢复前校验 `.part` 存在且未被截断，缺失/截断时整体重下（修复取消删除 `.part` 后重试沿用旧分片进度导致文件损坏的问题）。
 - **全协议 e2e**：`TestE2EAllProtocolsBothProtocols` 对 HTTP / Metalink / HLS / DASH / FTP / SFTP / BT(.torrent) / Magnet 分别走 NDJSON serve 与 aria2 JSON-RPC（16/16 通过）；ED2K 真实网络测试 `TestE2EED2K`（需 `DSH_E2E_ED2K_LINK`）。
 - 测试：`internal/aria2` 4 个用例 + 新增安全用例（路径遍历/符号链接/Windows 名/NDJSON 白名单/头过滤/DASH 上限/SFTP 主机密钥）+ 全协议 e2e；全部测试通过。
 

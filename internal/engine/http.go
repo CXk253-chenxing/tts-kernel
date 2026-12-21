@@ -522,6 +522,15 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 			resumed = false
 		}
 	}
+	if resumed {
+		// .part 不存在或被截断：旧的分片进度不可信（例如取消时删掉了 .part 再重试），必须整体重下。
+		partPath := filepath.Join(ts.task.Dir, ts.task.Name+".part")
+		if fi, serr := os.Stat(partPath); serr != nil || !fi.Mode().IsRegular() || (ts.task.Total > 0 && fi.Size() < ts.task.Total) {
+			ts.task.Segments = nil
+			ts.done = 0
+			resumed = false
+		}
+	}
 	if ts.task.Name == "" {
 		ts.task.Name = info.FileName
 		if ts.task.Name == "" {

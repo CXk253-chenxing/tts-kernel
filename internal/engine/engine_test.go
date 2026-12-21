@@ -219,6 +219,56 @@ func TestPauseResume(t *testing.T) {
 	}
 }
 
+// 取消后 .part 被外部删除（插件默认的 cancel 会删 .part），再 retry 必须整体重下，
+// 不能沿用旧分片进度写出全零/损坏文件。
+func TestRetryAfterPartDeleted(t *testing.T) {
+	payload := makePayload(2 << 20)
+	srv := rangeServer(payload, `"v-del"`, true)
+	defer srv.Close()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	task, err := eng.Add(srv.URL+"/big.bin", Options{
+		Connections: 4, MinSegmentSize: 256 << 10, Retries: 2, Dir: dir, SpeedLimit: 256 << 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if err := eng.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		list := eng.List()
+		if len(list) == 1 && list[0].Status == StatusCanceled {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if list := eng.List(); len(list) != 1 || list[0].Status != StatusCanceled {
+		t.Fatalf("task did not cancel; list=%+v", list)
+	}
+	if err := os.Remove(filepath.Join(dir, task.Name+".part")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := eng.Retry(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
+	if shaOf(got) != shaOf(payload) {
+		t.Fatalf("content mismatch after retry with deleted .part (got %d bytes)", len(got))
+	}
+}
+
 var _ atomic.Int64
 
 func TestCustomHeadersReachServer(t *testing.T) {
