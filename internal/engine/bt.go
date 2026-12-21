@@ -125,6 +125,10 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 		return fmt.Errorf("downloadTorrent called for protocol %q", proto)
 	}
 
+	// 手动 peer 必须在等 metadata 之前加入：magnet 没有 peer 就永远拿不到 metadata（GotInfo 卡住）。
+	if peers := parseBTPeers(opts.BTPeers); len(peers) > 0 {
+		t.AddPeers(peers)
+	}
 	select {
 	case <-t.GotInfo():
 	case <-ctx.Done():

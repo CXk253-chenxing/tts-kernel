@@ -484,6 +484,19 @@ func optionsFromAria2(raw map[string]any) (engine.Options, bool) {
 	if len(headers) > 0 {
 		o.Headers = headers
 	}
+	if arr, ok := raw["bt-peers"].([]any); ok {
+		for _, item := range arr {
+			if peer, ok := item.(string); ok && strings.TrimSpace(peer) != "" {
+				o.BTPeers = append(o.BTPeers, strings.TrimSpace(peer))
+			}
+		}
+	} else if v := str("bt-peers"); v != "" {
+		for _, peer := range strings.Split(v, ",") {
+			if peer = strings.TrimSpace(peer); peer != "" {
+				o.BTPeers = append(o.BTPeers, peer)
+			}
+		}
+	}
 	if v := str("seed-time"); v != "" && v != "0" {
 		// aria2 的 seed-time 是分钟；映射到内核的 BTSeedTimeMs（毫秒）
 		if n, err := strconv.ParseFloat(v, 64); err == nil && n > 0 {

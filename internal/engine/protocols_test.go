@@ -264,14 +264,23 @@ func TestSFTPHostKeyVerification(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// 没有 known_hosts、没有 sshHostKey → 必须拒绝（防 MITM）
-	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHKnownHosts: filepath.Join(t.TempDir(), "no-such-known-hosts")})
+	// 未配置 sshHostKey / sshKnownHosts → 兼容旧行为（功能优先，不校验）
+	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	done, _ := eng.Wait(ctx, task.ID)
-	if done.Status != StatusFailed || !strings.Contains(done.Error, "known_hosts") {
-		t.Fatalf("expected host key rejection, got status=%s err=%q", done.Status, done.Error)
+	if done.Status != StatusCompleted {
+		t.Fatalf("default sftp should work without host key config, got status=%s err=%q", done.Status, done.Error)
+	}
+	// 显式给了不存在的 known_hosts → 拒绝
+	taskBad, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHKnownHosts: filepath.Join(t.TempDir(), "no-such-known-hosts")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneBad, _ := eng.Wait(ctx, taskBad.ID)
+	if doneBad.Status != StatusFailed || !strings.Contains(doneBad.Error, "known_hosts") {
+		t.Fatalf("expected known_hosts error, got status=%s err=%q", doneBad.Status, doneBad.Error)
 	}
 	// 错误的主机公钥 → 拒绝
 	other := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"

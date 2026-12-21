@@ -1245,6 +1245,11 @@ func (e *Engine) startProgressTicker(ts *taskState) func() {
 		defer save.Stop()
 		var lastDone int64
 		lastAt := time.Now()
+		type speedSample struct {
+			at   time.Time
+			done int64
+		}
+		samples := make([]speedSample, 0, 16)
 		for {
 			select {
 			case <-stop:
@@ -1255,7 +1260,21 @@ func (e *Engine) startProgressTicker(ts *taskState) func() {
 				total := ts.task.Total
 				ts.mu.Unlock()
 				now := time.Now()
-				speed := float64(done-lastDone) / now.Sub(lastAt).Seconds()
+				// 用 ~2 秒滑动窗口算速度：单个 250ms tick 没收到新字节时不会把速度打成 0，
+				// 避免进度条速度忽高忽低/突然清零（下载本身不受影响）。
+				samples = append(samples, speedSample{at: now, done: done})
+				for len(samples) > 2 && now.Sub(samples[0].at) > 2*time.Second {
+					samples = samples[1:]
+				}
+				var speed float64
+				if base := samples[0]; now.Sub(base.at).Seconds() > 0.2 {
+					speed = float64(done-base.done) / now.Sub(base.at).Seconds()
+				} else if d := now.Sub(lastAt).Seconds(); d > 0 {
+					speed = float64(done-lastDone) / d
+				}
+				if speed < 0 {
+					speed = 0
+				}
 				lastDone, lastAt = done, now
 				e.emitEvent(Event{Type: "progress", ID: ts.task.ID, Total: total, Done: done, Speed: speed})
 			case <-save.C:

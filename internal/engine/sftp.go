@@ -37,18 +37,14 @@ func sftpHostKeyCallback(opts Options) (ssh.HostKeyCallback, error) {
 			return fmt.Errorf("sftp host key mismatch for %s (got %s)", hostname, gotFp)
 		}, nil
 	}
-	path := opts.SSHKnownHosts
-	if path == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			path = filepath.Join(home, ".ssh", "known_hosts")
-		}
+	// 未显式配置 sshHostKey / sshKnownHosts 时：按「功能优先」保持旧的兼容行为（不校验主机密钥），
+	// 避免升级后所有 SFTP 下载直接失败。需要防 MITM 时显式配置 sshHostKey 或 sshKnownHosts。
+	if opts.SSHKnownHosts == "" {
+		return ssh.InsecureIgnoreHostKey(), nil
 	}
-	if path == "" {
-		return nil, fmt.Errorf("sftp: no known_hosts file; set sshKnownHosts / sshHostKey (or sshInsecureIgnoreHostKey=true to disable verification)")
-	}
-	cb, err := knownhosts.New(path)
+	cb, err := knownhosts.New(opts.SSHKnownHosts)
 	if err != nil {
-		return nil, fmt.Errorf("sftp: load known_hosts %s: %w", path, err)
+		return nil, fmt.Errorf("sftp: load known_hosts %s: %w", opts.SSHKnownHosts, err)
 	}
 	return cb, nil
 }
