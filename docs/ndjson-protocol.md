@@ -1,6 +1,6 @@
 # NDJSON over stdio 协议（插件用）
 
-> `dsh-dl serve` 的 stdin/stdout 协议。**插件始终走这条协议**；它不开启任何 HTTP 服务（包括 aria2 JSON-RPC）。
+> `tts-kernel serve` 的 stdin/stdout 协议。**插件始终走这条协议**；它不开启任何 HTTP 服务（包括 aria2 JSON-RPC）。
 
 ## 传输约定
 

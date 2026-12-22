@@ -1,11 +1,17 @@
-# dsh-dl —— DSH 下载内核（Go）
+[English](README.en.md) | 简体中文
 
-> 给 DSH 下载插件用的独立下载内核（sidecar，NDJSON over stdio）；Go 单二进制。当前版本 **v0.6.0**（与插件 0.6.0+ 对应）。
+# TTS Kernel
+
+> **Tread The Sky** · 多协议下载内核（Go 单二进制，sidecar / NDJSON over stdio）。当前版本 **v0.6.0**（与插件 0.6.0+ 对应）。
+> 为 DSH 下载插件提供下载能力，也可作为独立 CLI 或供其他生态调用。
 > 配套插件：[CXk253-chenxing/dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download)（宿主 + UI，Rust 工具 `dsh-dl-rs`）。
+
+> **更名说明（2026-12）**：项目由 `dsh-dl-kernel` 更名为 **TTS Kernel**（仓库 `tts-kernel`，可执行文件 `tts-kernel`，资产 `tts-kernel-*`）。
+> 历史 Release 同时保留旧 `dsh-dl-*` 资产别名，旧版插件仍可正常下载。
 
 ## v0.6.0 变更
 
-- **aria2 JSON-RPC 兼容层（新增 `dsh-dl rpc` 子命令）**：原生 HTTP `/jsonrpc`（默认 `127.0.0.1:6800`），实现 aria2 常用方法
+- **aria2 JSON-RPC 兼容层（新增 `tts-kernel rpc` 子命令）**：原生 HTTP `/jsonrpc`（默认 `127.0.0.1:6800`），实现 aria2 常用方法
   （`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等），
   兼容 AriaNg 等客户端；**独立进程/独立命令**，`serve`（NDJSON over stdio）绝不启用它，两种协议互不干扰。
 - **NDJSON 协议防呆**：`serve` 拒绝内联二进制负载（`data`/`content`/`bytes`/`torrent`/`torrentBase64`/`sha256Bytes`）；
@@ -38,14 +44,14 @@
 - **校验**：md5 / sha1 / sha256 / sha512（裸 hex / `algo:hex` / SRI base64）
 - **代理**：手动 `proxy`；`autoProxy` 境外走代理、境内直连；自定义 headers / UA / Cookie
 - **队列 + 优先级 + 批量 add**；`--resume` 启动恢复
-- **CLI**：`fetch | serve | detect | protocols | version`
+- **CLI**：`fetch | serve | rpc | detect | protocols | version`
 
 ## 构建 / 运行
 
 ```bash
-go build -o dsh-dl .                # Go 1.27+，module dsh-dl
-./dsh-dl version && ./dsh-dl protocols
-./dsh-dl fetch <url> --dir ~/Downloads --conn 16
+go build -o tts-kernel .                # Go 1.27+，module tts-kernel
+./tts-kernel version && ./tts-kernel protocols
+./tts-kernel fetch <url> --dir ~/Downloads --conn 16
 ```
 
 ### Android arm64-v8a（供非 DSH 生态；Android 设备上不需要 Go）
@@ -53,8 +59,8 @@ go build -o dsh-dl .                # Go 1.27+，module dsh-dl
 Android 设备上没有 Go 环境，**在宿主机（Linux / macOS / WSL / Git Bash）交叉编译**即可：
 
 ```bash
-./scripts/build-android.sh                    # 输出 dist/dsh-dl-android-arm64
-./scripts/build-android.sh --abi arm64-v8a --out /tmp/dsh-dl-android-arm64
+./scripts/build-android.sh                    # 输出 dist/tts-kernel-android-arm64
+./scripts/build-android.sh --abi arm64-v8a --out /tmp/tts-kernel-android-arm64
 ```
 
 脚本自动设置 `GOOS=android GOARCH=arm64 CGO_ENABLED=1`，并附加 `-checklinkname=0`
@@ -72,16 +78,16 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 
 | 平台 | 资产 |
 | --- | --- |
-| Linux arm64 / amd64 | `dsh-dl-linux-arm64` / `dsh-dl-linux-amd64` |
-| Linux 386 / x86（32 位；插件 0.5.4+ 自动选择） | `dsh-dl-linux-386` |
-| macOS arm64 / amd64 | `dsh-dl-darwin-arm64` / `dsh-dl-darwin-amd64` |
-| Windows amd64 | `dsh-dl-windows-amd64.exe` |
-| Windows 386 / x86（32 位；插件 0.5.4+ 自动选择） | `dsh-dl-windows-386.exe` |
-| Android arm64-v8a（`GOOS=android GOARCH=arm64`，CGO/bionic 解析器；供非 DSH 生态使用） | `dsh-dl-android-arm64` |
+| Linux arm64 / amd64 | `tts-kernel-linux-arm64` / `tts-kernel-linux-amd64` |
+| Linux 386 / x86（32 位；插件 0.5.4+ 自动选择） | `tts-kernel-linux-386` |
+| macOS arm64 / amd64 | `tts-kernel-darwin-arm64` / `tts-kernel-darwin-amd64` |
+| Windows amd64 | `tts-kernel-windows-amd64.exe` |
+| Windows 386 / x86（32 位；插件 0.5.4+ 自动选择） | `tts-kernel-windows-386.exe` |
+| Android arm64-v8a（`GOOS=android GOARCH=arm64`，CGO/bionic 解析器；供非 DSH 生态使用） | `tts-kernel-android-arm64` |
 
-下载地址形如 `https://github.com/CXk253-chenxing/dsh-dl-kernel/releases/latest/download/dsh-dl-linux-amd64`。
-配套插件 `dsh-chunk-download` 在找不到内核二进制时会**自动从这里下载并缓存**（`~/.dsh/chunk-download/bin/<platform>/dsh-dl`），
-也可手动下载后放到 PATH 或配置 `kernel` / `DSH_DL_KERNEL`。
+下载地址形如 `https://github.com/CXk253-chenxing/tts-kernel/releases/latest/download/tts-kernel-linux-amd64`。
+配套插件 `dsh-chunk-download` 在找不到内核二进制时会**自动从这里下载并缓存**（`~/.dsh/chunk-download/bin/<platform>/tts-kernel`），
+也可手动下载后放到 PATH 或配置 `kernel` / `TTS_KERNEL`。
 
 > 下面按 M0–M6.6 记录开发过程、设计取舍与实测数据。
 
@@ -185,7 +191,7 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
   同时校验 `.part` 是否存在/够长、分段边界、clamp `Done`，以及 ETag/Last-Modified/Total 是否变化
 - **协议探测**：`DetectProtocol(url)` 统一识别 http/https/ftp/ftps/sftp/magnet/ed2k/torrent/metalink/hls/dash；
   `ProbeURL` 按协议分派（当前只有 http/https 真正探测，其余返回 `UnsupportedProtocolError` 并把协议记到任务上）；
-  `dsh-dl detect <url>` 打印探测结果；`dsh-dl protocols` 列出协议支持状态（后续 M2/M3/M4 直接往里填）
+  `tts-kernel detect <url>` 打印探测结果；`tts-kernel protocols` 列出协议支持状态（后续 M2/M3/M4 直接往里填）
 - `list` 事件返回带运行期 `done` 的任务视图（进度百分比正确）；`downloaded` 也会持久化（单流任务重启后进度不丢）
 
 ## M1 已完成（在 M0 之上）
@@ -209,12 +215,12 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 - SHA-256 校验（完成时流式校验，可续）
 - 单流回退（服务器不支持 Range 时）
 - 失败分片重试（指数退避 + `Retry-After`）
-- CLI：`dsh-dl fetch <url> [--dir --name --conn --min-seg --rate --sha256 --retries --json]`
+- CLI：`tts-kernel fetch <url> [--dir --name --conn --min-seg --rate --sha256 --retries --json]`
 
 ## serve 模式（插件接入用）
 
 ```bash
-./dsh-dl serve --state ~/.dsh/dsh-dl --max-concurrent 3 --global-rate 0
+./tts-kernel serve --state ~/.dsh/tts-kernel --max-concurrent 3 --global-rate 0
 # stdin 一行一条命令：
 {"op":"add","url":"https://x/y","options":{"dir":"/tmp","name":"y","connections":16}}
 {"op":"pause","id":"dl_..."} / {"op":"resume","id":"..."} / {"op":"cancel","id":"..."}
@@ -228,8 +234,8 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 ## 用法
 
 ```bash
-go build -o dsh-dl .
-./dsh-dl fetch "https://example.com/file.zip" \
+go build -o tts-kernel .
+./tts-kernel fetch "https://example.com/file.zip" \
   --dir ./downloads --conn 16 --min-seg 1048576 --rate 0 --sha256 <hex> --json
 ```
 

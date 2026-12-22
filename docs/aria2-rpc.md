@@ -1,13 +1,13 @@
-# aria2 JSON-RPC 兼容层（`dsh-dl rpc`）
+# aria2 JSON-RPC 兼容层（`tts-kernel rpc`）
 
 > 为了兼容 aria2 客户端生态（AriaNg、aria2 脚本等），内核原生提供 aria2 JSON-RPC 兼容层。
-> **与 NDJSON over stdio 完全分离**：只在 `dsh-dl rpc` 子命令启动；`dsh-dl serve` 不会启用它（插件始终走 NDJSON）。
+> **与 NDJSON over stdio 完全分离**：只在 `tts-kernel rpc` 子命令启动；`tts-kernel serve` 不会启用它（插件始终走 NDJSON）。
 > 按需求，本层不做额外的安全加固（不校验来源、允许 CORS `*`）；如需限制，用 `--listen 127.0.0.1:6800`（默认）或 `--secret`。
 
 ## 启动
 
 ```bash
-dsh-dl rpc --listen 127.0.0.1:6800 --secret <可选> --state ~/.dsh/dsh-dl --max-concurrent 2 --global-rate 0
+tts-kernel rpc --listen 127.0.0.1:6800 --secret <可选> --state ~/.dsh/tts-kernel --max-concurrent 2 --global-rate 0
 ```
 
 - 端点：`POST http://127.0.0.1:6800/jsonrpc`（JSON-RPC 2.0，支持批量数组；也支持 GET 查询参数与 `jsoncallback` JSONP）

@@ -82,7 +82,7 @@ func (e *Engine) downloadED2K(ctx context.Context, ts *taskState, opts Options) 
 	if rawName := ed2kRawLinkName(rawURL); rawName == "" || sanitizeName(rawName) != rawName {
 		return fmt.Errorf("unsafe ed2k file name %q (must be a plain file name)", rawName)
 	}
-	tmpDir, terr := os.MkdirTemp("", "dsh-dl-ed2k-*")
+	tmpDir, terr := os.MkdirTemp("", "tts-kernel-ed2k-*")
 	if terr != nil {
 		return fmt.Errorf("ed2k temp dir: %w", terr)
 	}

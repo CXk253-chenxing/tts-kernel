@@ -14,19 +14,19 @@ import (
 	"syscall"
 	"time"
 
-	"dsh-dl/internal/aria2"
-	"dsh-dl/internal/engine"
+	"tts-kernel/internal/aria2"
+	"tts-kernel/internal/engine"
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `dsh-dl —— DSH 下载内核（M0）
+	fmt.Fprintln(os.Stderr, `tts-kernel —— DSH 下载内核（M0）
 用法：
-  dsh-dl fetch <url> [选项]     下载一个直链
-  dsh-dl serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件；插件使用，不启用 aria2 RPC）
-  dsh-dl rpc [选项]              aria2 JSON-RPC 兼容层（HTTP /jsonrpc；与 NDJSON 模式互不干扰，独立进程）
-  dsh-dl detect <url>            协议探测（打印 JSON：协议/大小/Range/ETag/文件名）
-  dsh-dl protocols               列出协议支持状态
-  dsh-dl version
+  tts-kernel fetch <url> [选项]     下载一个直链
+  tts-kernel serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件；插件使用，不启用 aria2 RPC）
+  tts-kernel rpc [选项]              aria2 JSON-RPC 兼容层（HTTP /jsonrpc；与 NDJSON 模式互不干扰，独立进程）
+  tts-kernel detect <url>            协议探测（打印 JSON：协议/大小/Range/ETag/文件名）
+  tts-kernel protocols               列出协议支持状态
+  tts-kernel version
 
 选项：
   --dir <目录>         下载目录（默认 .）
@@ -36,7 +36,7 @@ func usage() {
   --rate <字节/秒>     限速，0 不限（默认 0）
   --sha256 <hex>       完成后校验
   --retries <n>        每分片重试次数（默认 3）
-  --state <目录>       状态目录（默认 ~/.dsh/dsh-dl）
+  --state <目录>       状态目录（默认 ~/.dsh/tts-kernel）
   --json               事件以 NDJSON 输出到 stdout
   --proxy <url>        代理（http:// 或 https://）
   --header <k: v>      自定义请求头（可重复）
@@ -64,7 +64,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "version":
-		fmt.Println("dsh-dl 0.6.0")
+		fmt.Println("tts-kernel 0.6.0")
 	case "fetch":
 		os.Exit(cmdFetch(os.Args[2:]))
 	case "serve":
@@ -193,9 +193,9 @@ func cmdFetch(args []string) int {
 func defaultStateDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return "dsh-dl-state"
+		return "tts-kernel-state"
 	}
-	return strings.TrimRight(home, "/") + "/.dsh/dsh-dl"
+	return strings.TrimRight(home, "/") + "/.dsh/tts-kernel"
 }
 
 func humanBytes(n int64) string {
@@ -501,7 +501,7 @@ func cmdRPC(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fmt.Fprintf(os.Stderr, "dsh-dl rpc: aria2 JSON-RPC listening on http://%s/jsonrpc\n", *listen)
+	fmt.Fprintf(os.Stderr, "tts-kernel rpc: aria2 JSON-RPC listening on http://%s/jsonrpc\n", *listen)
 	if err := srv.ListenAndServe(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "rpc:", err)
 		return 1

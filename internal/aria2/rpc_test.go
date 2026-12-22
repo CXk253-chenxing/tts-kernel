@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"dsh-dl/internal/engine"
+	"tts-kernel/internal/engine"
 )
 
 // 本地 Range 服务器，模拟一个 512KB 文件。

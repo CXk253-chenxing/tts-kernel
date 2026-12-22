@@ -1,8 +1,8 @@
 // Package aria2 提供 aria2 JSON-RPC 兼容层（独立 HTTP 服务，与 NDJSON over stdio 互不干扰）。
 //
 // 设计约束：
-//   - NDJSON over stdio（dsh-dl serve）是插件用的控制面协议，保持原样、绝不启动本层；
-//   - 本层只在 `dsh-dl rpc` 子命令里启动，监听 HTTP（默认 127.0.0.1:6800，路径 /jsonrpc）；
+//   - NDJSON over stdio（tts-kernel serve）是插件用的控制面协议，保持原样、绝不启动本层；
+//   - 本层只在 `tts-kernel rpc` 子命令里启动，监听 HTTP（默认 127.0.0.1:6800，路径 /jsonrpc）；
 //   - 目的是兼容 aria2 客户端生态（AriaNg 等），不做额外安全防护（按需求）。
 package aria2
 
@@ -22,7 +22,7 @@ import (
 	"sync"
 	"time"
 
-	"dsh-dl/internal/engine"
+	"tts-kernel/internal/engine"
 )
 
 // Config 是 RPC 服务的配置。
@@ -55,7 +55,7 @@ func NewServer(eng *engine.Engine, cfg Config) *Server {
 		cfg.Version = "1.37.0"
 	}
 	s := &Server{eng: eng, cfg: cfg, speeds: map[string]float64{}, started: time.Now(),
-		session: fmt.Sprintf("dsh-dl-%d", time.Now().UnixNano())}
+		session: fmt.Sprintf("tts-kernel-%d", time.Now().UnixNano())}
 	for _, v := range eng.ListViews() {
 		_ = v
 	}

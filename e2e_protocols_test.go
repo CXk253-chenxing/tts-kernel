@@ -613,12 +613,12 @@ var (
 func e2eBinary(t *testing.T) string {
 	t.Helper()
 	e2eBuildOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "dsh-dl-e2e-bin-*")
+		dir, err := os.MkdirTemp("", "tts-kernel-e2e-bin-*")
 		if err != nil {
 			e2eBuildErr = err
 			return
 		}
-		e2eBinPath = filepath.Join(dir, "dsh-dl")
+		e2eBinPath = filepath.Join(dir, "tts-kernel")
 		cmd := exec.Command("go", "build", "-o", e2eBinPath, ".")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
