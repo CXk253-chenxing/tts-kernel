@@ -57,6 +57,8 @@ type Options struct {
 	ResolverScript  string   `json:"resolverScript,omitempty"`  // JS 解析脚本路径（Node 执行）
 	ResolverCommand string   `json:"resolverCommand,omitempty"` // 自定义解析命令（输出 JSON）
 	ResolverArgs    []string `json:"resolverArgs,omitempty"`    // 传给 resolver 的额外参数
+	JSRuntime       string   `json:"jsRuntime,omitempty"`       // JS 运行环境：auto（默认，goja 优先、node 兜底）| goja（内置沙箱）| node（外部 Node.js）
+	NodePath        string   `json:"nodePath,omitempty"`        // 外部 node 可执行文件路径（空 = 从 PATH 找）
 	Playlist        bool     `json:"playlist,omitempty"`        // 播放列表：true 解析整个列表，false 单条
 	Netdisk         bool     `json:"netdisk,omitempty"`         // 显式标记为网盘分享解析
 

@@ -109,3 +109,86 @@ func TestServeLongOpsDoNotBlockOthers(t *testing.T) {
 		t.Fatal("serve 未退出")
 	}
 }
+
+// TestServeExtensionRegistry：NDJSON 扩展注册通道（register/extensions/unregister）。
+func TestServeExtensionRegistry(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "ext.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho '{}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = inR, outW
+	defer func() { os.Stdin, os.Stdout = oldIn, oldOut }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cmdServe([]string{"--state", filepath.Join(dir, "state")})
+		_ = inR.Close()
+		_ = outW.Close()
+	}()
+
+	reqs := []string{
+		`{"op":"register","rid":"r1","extension":{"name":"demo","command":` + fmt.Sprintf("%q", script) + `,"schemes":["myproto"]}}`,
+		`{"op":"register","rid":"r2","feature":{"name":"demo-feature","version":"1.0.0"}}`,
+		`{"op":"extensions","rid":"r3"}`,
+		`{"op":"unregister","rid":"r4","name":"demo"}`,
+		`{"op":"extensions","rid":"r5"}`,
+	}
+	for _, r := range reqs {
+		if _, err := fmt.Fprintln(inW, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replies := map[string]map[string]any{}
+	sc := bufio.NewScanner(outR)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	deadline := time.After(10 * time.Second)
+	got := make(chan map[string]any, 16)
+	go func() {
+		for sc.Scan() {
+			var m map[string]any
+			if json.Unmarshal(sc.Bytes(), &m) == nil && m["rid"] != nil {
+				got <- m
+			}
+		}
+	}()
+	for len(replies) < len(reqs) {
+		select {
+		case m := <-got:
+			replies[fmt.Sprint(m["rid"])] = m
+		case <-deadline:
+			t.Fatalf("等待扩展注册回执超时，已收到 %v", replies)
+		}
+	}
+	for _, rid := range []string{"r1", "r2", "r4"} {
+		if replies[rid]["ev"] != "ok" {
+			t.Errorf("%s 应成功: %v", rid, replies[rid])
+		}
+	}
+	exts, _ := replies["r3"]["extensions"].([]any)
+	if len(exts) != 1 {
+		t.Fatalf("r3 应看到 1 个扩展: %v", replies["r3"])
+	}
+	if f, _ := replies["r3"]["features"].([]any); len(f) != 1 {
+		t.Fatalf("r3 应看到 1 个功能: %v", replies["r3"])
+	}
+	exts5, _ := replies["r5"]["extensions"].([]any)
+	if len(exts5) != 0 {
+		t.Fatalf("unregister 后不应再有扩展: %v", replies["r5"])
+	}
+	_ = inW.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve 未退出")
+	}
+}

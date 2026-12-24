@@ -486,6 +486,9 @@ func isWebPageOnlyEntry(raw, ext string) bool {
 
 // ---- JS / Command JSON 解析 ----
 
+// resolveWithJS 运行 JS 解析脚本。默认优先用内置 goja 沙箱（不依赖外部 Node.js），
+// 沙箱无法支持的脚本（用到 require/fetch/setTimeout 等 Node API）在 node 可用时回退到外部 node；
+// node 也不可用时返回 ErrNeedNode（错误文本以 NEED_NODE: 开头），由上层提示用户下载 Node.js 环境。
 func resolveWithJS(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
 	script := strings.TrimSpace(opts.ResolverScript)
 	if script == "" {
@@ -498,18 +501,69 @@ func resolveWithJS(ctx context.Context, rawURL string, opts Options) ([]Resolved
 	if st, serr := os.Stat(absScript); serr != nil || st.IsDir() {
 		return nil, fmt.Errorf("JS 解析脚本不存在或不可读：%s", absScript)
 	}
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
-		return nil, errors.New("未找到 node 可执行文件，无法运行 JS 解析脚本（请先安装 Node.js）")
+	mode := strings.ToLower(strings.TrimSpace(opts.JSRuntime))
+	switch mode {
+	case "goja":
+		out, gerr := runJSResolverGoja(ctx, rawURL, absScript, opts)
+		if gerr != nil {
+			if errors.Is(gerr, errJSSandboxUnsupported) {
+				return nil, fmt.Errorf("%w: 内置 goja 沙箱不支持该脚本使用的 Node API（%v）；请改用 jsRuntime=node，或让脚本只用 console.log / process.argv / process.env.TTS_RESOLVER_URL", ErrNeedNode, gerr)
+			}
+			return nil, gerr
+		}
+		return parseResolverJSON(out)
+	case "node":
+		out, nerr := runJSResolverNode(ctx, rawURL, absScript, opts)
+		if nerr != nil {
+			if errors.Is(nerr, errNodeNotInstalled) {
+				return nil, fmt.Errorf("%w: %v", ErrNeedNode, nerr)
+			}
+			return nil, nerr
+		}
+		return parseResolverJSON(out)
+	case "", "auto":
+		out, gerr := runJSResolverGoja(ctx, rawURL, absScript, opts)
+		if gerr == nil {
+			return parseResolverJSON(out)
+		}
+		if !errors.Is(gerr, errJSSandboxUnsupported) {
+			return nil, gerr
+		}
+		// 沙箱不支持：尝试外部 node（如果装了）
+		out2, nerr := runJSResolverNode(ctx, rawURL, absScript, opts)
+		if nerr == nil {
+			return parseResolverJSON(out2)
+		}
+		if errors.Is(nerr, errNodeNotInstalled) {
+			return nil, fmt.Errorf("%w: 该脚本使用了内置 goja 沙箱不支持的 Node API（%v），且未找到 Node.js 环境；请安装 Node.js 或下载 Node.js 环境后重试（也可改用 jsRuntime=goja 的沙箱脚本）", ErrNeedNode, gerr)
+		}
+		return nil, nerr
+	default:
+		return nil, fmt.Errorf("jsRuntime 取值不合法：%q（可选 auto / goja / node）", opts.JSRuntime)
 	}
-	// 约定：node <script.js> <url>，同时通过环境变量 TTS_RESOLVER_URL 传入 URL
+}
+
+// errNodeNotInstalled 表示需要外部 node 但当前环境没有。
+var errNodeNotInstalled = errors.New("未找到 node 可执行文件（请先安装 Node.js）")
+
+// runJSResolverNode 用外部 node 运行 JS 解析脚本（兼容完整 Node API）。
+// 约定：node <script.js> <url>，同时通过环境变量 TTS_RESOLVER_URL 传入 URL。
+func runJSResolverNode(ctx context.Context, rawURL string, absScript string, opts Options) ([]byte, error) {
+	nodeBin := strings.TrimSpace(opts.NodePath)
+	if nodeBin == "" {
+		found, err := exec.LookPath("node")
+		if err != nil {
+			return nil, errNodeNotInstalled
+		}
+		nodeBin = found
+	} else {
+		if st, err := os.Stat(nodeBin); err != nil || st.IsDir() {
+			return nil, fmt.Errorf("%w：配置的 nodePath 不可用：%s", errNodeNotInstalled, nodeBin)
+		}
+	}
 	args := []string{absScript, rawURL}
 	args = append(args, opts.ResolverArgs...)
-	out, err := runResolverCommand(ctx, nodeBin, args, []string{"TTS_RESOLVER_URL=" + rawURL}, resolverTimeout(opts))
-	if err != nil {
-		return nil, err
-	}
-	return parseResolverJSON(out)
+	return runResolverCommand(ctx, nodeBin, args, []string{"TTS_RESOLVER_URL=" + rawURL}, resolverTimeout(opts))
 }
 
 func resolveWithCommand(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
@@ -648,6 +702,16 @@ func parseResolverJSON(out []byte) ([]ResolvedItem, error) {
 func (e *Engine) ResolveOnly(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
 	mode := strings.ToLower(strings.TrimSpace(opts.Resolver))
 	explicitResolver := mode == "ytdlp" || mode == "js" || mode == "command"
+
+	// 扩展解析器（resolver: "ext:<name>"）与扩展协议 scheme（生态注册通道）
+	if mode == "ext" || strings.HasPrefix(mode, "ext:") {
+		return resolveViaExtension(ctx, rawURL, opts, strings.TrimSpace(strings.TrimPrefix(mode, "ext:")))
+	}
+	if mode == "" || mode == "auto" {
+		if items, handled, err := resolveViaExtensionScheme(ctx, rawURL, opts); handled {
+			return items, err
+		}
+	}
 
 	// 递归 / 目录树：与 ExpandAdd 用同一套展开规则，保证「只解析」与「解析并下载」结果一致。
 	// （显式指定 resolver 时仍走解析器，保持与 ExpandAdd 的优先级一致。）

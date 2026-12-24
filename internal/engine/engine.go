@@ -387,6 +387,7 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 		}
 	}
 	ts.started = false
+	hookSnap := ts.task
 	ts.mu.Unlock()
 
 	// 顺序很重要：先落盘状态、再广播终态事件、最后才 close(doneCh)。
@@ -396,6 +397,10 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 	// 任务已被 remove 移除：不再广播终态事件（插件按事件会在列表里重新长出一条已移除的任务）
 	if e.get(id) != nil {
 		e.emitEvent(Event{Type: "state", ID: id, Status: status, Error: errText})
+	}
+	// 扩展钩子（生态注册通道）：异步触发，不阻塞任务完成
+	if event := hookEventForStatus(status); event != "" {
+		e.runExtensionHooks(event, hookSnap)
 	}
 	close(doneCh)
 	go e.schedule()

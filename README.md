@@ -12,6 +12,8 @@
 ## v0.6.0 变更
 
 - **Resolver 解析接口（2026-12-24）**：`resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）+ `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`，
+  JS 解析脚本默认由内置 **goja** 沙箱执行（不需要外部 Node.js；严格沙箱：仅 `console` 与极简 `process.argv`/`process.env.TTS_RESOLVER_URL`，无 require/fs/网络/定时器，带超时与输出上限）；
+  `jsRuntime`（`auto`/`goja`/`node`）与 `nodePath` 可选，脚本需要 Node API 时回退外部 node，没有 node 时返回 `NEED_NODE:` 提示；
   支持视频页、播放列表（`playlist`）、网盘分享（`netdisk`）解析，解析结果（直链/标题/请求头/镜像）仍交给现有内核下载；
   `tts-kernel resolve <url>` 与 NDJSON `resolve` op 可只解析不下载（含 `recursive` 的 FTP 目录树 / HTTP 递归，返回 `relDir`）；子进程禁 stdin、带超时与输出上限，仅接受 http/https/ftp/ftps/sftp 结果。
 - **NDJSON 交互加固（2026-12-24）**：请求可带关联 id `rid`，回执原样回显（客户端按 rid 精确匹配，旧客户端仍按顺序匹配）；

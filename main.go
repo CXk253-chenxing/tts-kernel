@@ -27,6 +27,7 @@ func usage() {
   tts-kernel detect <url>            协议探测（打印 JSON：协议/大小/Range/ETag/文件名）
   tts-kernel resolve <url> [选项]    只解析（yt-dlp / JS 脚本 / 自定义命令 / FTP 目录树 / 网页递归），打印解析出的直链列表
   tts-kernel protocols               列出协议支持状态
+  tts-kernel extensions              列出已注册扩展与功能（--extension 加载清单）
   tts-kernel version
 
 选项：
@@ -69,6 +70,7 @@ func usage() {
   --ftps-insecure      FTPS/FTPES 跳过证书校验（自签证书）
   --github-mirror <前缀> GitHub 下载镜像前缀（可重复）；--github-mirror-auto 自动加公共镜像
   --mux-mode <模式>    DASH 音视频合并：auto(默认，内置纯 Go 优先) | purego | ffmpeg | none
+  --extension <文件>   加载扩展清单（JSON，可重复；生态扩展注册通道）
   --auto-extract       下载完成后自动解压（zip/7z/rar/tar*）；--extract-dir 指定子目录；--extract-delete 删原包
   --category <目录>    下载到分类子目录；--auto-classify 按扩展名自动分类（Images/Videos/...）
   --post-script <脚本> 下载后执行脚本（.sh/.py/可执行文件，传文件路径为 argv[1]）
@@ -93,10 +95,10 @@ func main() {
 		os.Exit(cmdDetect(os.Args[2:]))
 	case "resolve":
 		os.Exit(cmdResolve(os.Args[2:]))
+	case "extensions":
+		os.Exit(cmdExtensions(os.Args[2:]))
 	case "protocols":
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(engine.Protocols())
+		os.Exit(cmdProtocols(os.Args[2:]))
 	default:
 		usage()
 		os.Exit(2)
@@ -172,6 +174,8 @@ func cmdFetch(args []string) int {
 	githubMirror := fs.String("github-mirror", "", "GitHub download mirror prefix")
 	githubMirrorAuto := fs.Bool("github-mirror-auto", false, "add built-in GitHub mirrors")
 	muxMode := fs.String("mux-mode", "", "DASH mux: auto|purego|ffmpeg|none")
+	extensionFlag := mirrorFlag{}
+	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
 	// 允许 URL 写在选项前（Go flag 遇到首个非选项就停止解析，这里把首个位置参数挪到末尾）
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
@@ -185,6 +189,9 @@ func cmdFetch(args []string) int {
 	}
 	url := fs.Arg(0)
 	mirrors := []string(mirrorsFlag)
+	for _, msg := range loadExtensions([]string(extensionFlag)) {
+		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
+	}
 
 	emit := func(ev engine.Event) {
 		if *asJSON {
@@ -249,6 +256,61 @@ func cmdFetch(args []string) int {
 	return code
 }
 
+// loadExtensions 加载扩展清单：环境变量 TTS_EXTENSIONS（按路径分隔符拆分）+ 命令行 --extension。
+// 返回加载失败的信息列表（调用方打印到 stderr，不中断启动）。
+func loadExtensions(paths []string) []string {
+	var all []string
+	if env := strings.TrimSpace(os.Getenv("TTS_EXTENSIONS")); env != "" {
+		for _, p := range strings.Split(env, string(os.PathListSeparator)) {
+			if p = strings.TrimSpace(p); p != "" {
+				all = append(all, p)
+			}
+		}
+	}
+	all = append(all, paths...)
+	var errs []string
+	for _, p := range all {
+		if _, err := engine.LoadExtensionManifest(p); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", p, err))
+		}
+	}
+	return errs
+}
+
+// cmdProtocols 列出协议支持状态（含 --extension 加载的扩展 scheme）。
+func cmdProtocols(args []string) int {
+	fs := flag.NewFlagSet("protocols", flag.ContinueOnError)
+	ext := mirrorFlag{}
+	fs.Var(&ext, "extension", "extension manifest JSON (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	for _, msg := range loadExtensions([]string(ext)) {
+		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(engine.Protocols())
+	return 0
+}
+
+// cmdExtensions 列出已注册的扩展与功能（JSON）。
+func cmdExtensions(args []string) int {
+	fs := flag.NewFlagSet("extensions", flag.ContinueOnError)
+	extensionFlag := mirrorFlag{}
+	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	for _, msg := range loadExtensions([]string(extensionFlag)) {
+		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{"extensions": engine.ListExtensions(), "features": engine.ListFeatures()})
+	return 0
+}
+
 // cmdResolve 只解析 URL（视频页/播放列表/网盘/FTP 目录树/网页递归），打印解析出的直链列表 JSON。
 func cmdResolve(args []string) int {
 	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
@@ -267,6 +329,8 @@ func cmdResolve(args []string) int {
 	fs.Var(&excludeFlag, "exclude", "exclude glob")
 	timeoutMs := fs.Int64("timeout", 120000, "resolve timeout in ms")
 	ftpsInsecure := fs.Bool("ftps-insecure", false, "skip TLS verify for FTPS/FTPES")
+	resolveExt := mirrorFlag{}
+	fs.Var(&resolveExt, "extension", "extension manifest JSON (repeatable)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
 	}
@@ -278,6 +342,9 @@ func cmdResolve(args []string) int {
 		return 2
 	}
 	rawURL := fs.Arg(0)
+	for _, msg := range loadExtensions([]string(resolveExt)) {
+		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
+	}
 	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutMs)*time.Millisecond)
 	defer cancel()
@@ -363,6 +430,10 @@ type rpcRequest struct {
 	// RID：请求关联 id（可选）。内核在对应回执里原样回显，客户端据此精确匹配回执，
 	// 不再依赖「回执顺序 = 请求顺序」的 FIFO 假设；不带 rid 的旧客户端仍按顺序匹配。
 	RID string `json:"rid,omitempty"`
+	// 扩展注册通道（生态）：register 传 extension/feature，unregister 传 name。
+	Extension *engine.Extension `json:"extension,omitempty"`
+	Feature   *engine.Feature   `json:"feature,omitempty"`
+	Name      string            `json:"name,omitempty"`
 
 	// 禁止把二进制内容塞进 NDJSON（下载好的文件内容、BT 种子二进制、原始哈希字节等）。
 	// 这类数据应通过文件路径 / 共享内存 / 文件描述符传递，而不是 JSON/base64。
@@ -386,8 +457,13 @@ func cmdServe(args []string) int {
 	fs.Var(&servePrefixes, "mirror-prefix", "mirror prefix for autoMirror (repeatable)")
 	serveOverseas := mirrorFlag{}
 	fs.Var(&serveOverseas, "overseas-host", "host suffix routed via proxy when autoProxy (repeatable)")
+	serveExtensions := mirrorFlag{}
+	fs.Var(&serveExtensions, "extension", "extension manifest JSON (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	for _, msg := range loadExtensions([]string(serveExtensions)) {
+		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
 
 	var outMu sync.Mutex
@@ -609,6 +685,32 @@ func cmdServe(args []string) int {
 				}
 			}
 			reply(map[string]any{"ev": "btstats", "stats": stats})
+		case "extensions":
+			reply(map[string]any{"ev": "extensions", "extensions": engine.ListExtensions(), "features": engine.ListFeatures()})
+		case "register":
+			if req.Extension != nil {
+				if err := engine.RegisterExtension(*req.Extension); err != nil {
+					reply(map[string]any{"ev": "error", "message": err.Error()})
+				} else {
+					reply(map[string]any{"ev": "ok", "op": "register", "extension": req.Extension})
+				}
+			} else if req.Feature != nil {
+				if err := engine.RegisterFeature(*req.Feature); err != nil {
+					reply(map[string]any{"ev": "error", "message": err.Error()})
+				} else {
+					reply(map[string]any{"ev": "ok", "op": "register", "feature": req.Feature})
+				}
+			} else {
+				reply(map[string]any{"ev": "error", "message": "register 需要 extension 或 feature 对象"})
+			}
+		case "unregister":
+			if strings.TrimSpace(req.Name) == "" {
+				reply(map[string]any{"ev": "error", "message": "unregister 需要 name"})
+			} else if engine.UnregisterExtension(req.Name) {
+				reply(map[string]any{"ev": "ok", "op": "unregister", "name": req.Name})
+			} else {
+				reply(map[string]any{"ev": "error", "message": "没有这个扩展: " + req.Name})
+			}
 		case "shutdown":
 			reply(map[string]any{"ev": "ok", "op": "shutdown"})
 			return 0
@@ -624,7 +726,7 @@ func cmdServe(args []string) int {
 }
 
 // NDJSON 是控制面协议：只接受这些顶层字段；不承载二进制负载（下载文件内容 / 种子二进制 / 原始哈希字节）。
-var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true, "rid": true}
+var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true, "rid": true, "extension": true, "feature": true, "name": true}
 
 var serveBinaryFields = map[string]bool{
 	"data": true, "content": true, "bytes": true, "torrent": true, "torrentBase64": true, "sha256Bytes": true,
@@ -640,6 +742,7 @@ var optionsAllowedFields = map[string]bool{
 	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
+	"jsRuntime": true, "nodePath": true,
 	"playlist": true, "netdisk": true, "recursive": true, "maxDepth": true, "maxFiles": true,
 	"includePattern": true, "excludePattern": true, "relDir": true, "ftpsInsecure": true,
 	"trackers": true, "trackerSubscriptions": true, "autoSeed": true, "seedOnly": true, "seedName": true,

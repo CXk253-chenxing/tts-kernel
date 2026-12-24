@@ -50,10 +50,15 @@ var protocolCatalog = []ProtocolStatus{
 	{ProtocolFile, false, "本地文件暂不处理"},
 }
 
-// Protocols 返回所有协议支持状态。
+// Protocols 返回所有协议支持状态（含已注册扩展声明的 scheme）。
 func Protocols() []ProtocolStatus {
 	out := make([]ProtocolStatus, len(protocolCatalog))
 	copy(out, protocolCatalog)
+	for _, ext := range ListExtensions() {
+		for _, scheme := range ext.Schemes {
+			out = append(out, ProtocolStatus{Protocol: Protocol(scheme), Implemented: true, Note: "extension: " + ext.Name})
+		}
+	}
 	return out
 }
 
