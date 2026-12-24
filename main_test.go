@@ -37,7 +37,8 @@ func TestValidateServeRequest(t *testing.T) {
 func TestServeLongOpsDoNotBlockOthers(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "slow.mjs")
-	if err := os.WriteFile(script, []byte("setTimeout(() => console.log(JSON.stringify({ url: 'https://example.com/x.bin' })), 1500)\n"), 0o644); err != nil {
+	// 默认 jsRuntime 是内置 goja 沙箱（没有 setTimeout）：用忙等制造 1.5s 的慢解析
+	if err := os.WriteFile(script, []byte("const end = Date.now() + 1500; while (Date.now() < end) {} console.log(JSON.stringify({ url: 'https://example.com/x.bin' }))\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	inR, inW, err := os.Pipe()

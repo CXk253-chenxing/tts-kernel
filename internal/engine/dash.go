@@ -515,7 +515,13 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 			}
 			name = base + ".mp4"
 		}
-		dir = applyCategoryToDir(dir, opts, name)
+		catDir := applyCategoryToDir(dir, opts, name)
+		if catDir != dir {
+			if err := checkNoSymlinkChain(dir, filepath.Join(catDir, "x")); err != nil {
+				return err
+			}
+		}
+		dir = catDir
 		ts.mu.Lock()
 		ts.task.Name = name
 		ts.task.Dir = dir
@@ -565,7 +571,13 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 		baseNoExt = "video"
 	}
 	// 避免覆盖同名文件：为 mp4 预留名字
-	dir = applyCategoryToDir(dir, opts, baseNoExt+".mp4")
+	catDir := applyCategoryToDir(dir, opts, baseNoExt+".mp4")
+	if catDir != dir {
+		if err := checkNoSymlinkChain(dir, filepath.Join(catDir, "x")); err != nil {
+			return err
+		}
+	}
+	dir = catDir
 	_ = os.MkdirAll(dir, 0o755)
 	ts.mu.Lock()
 	ts.task.Name = baseNoExt + ".mp4"

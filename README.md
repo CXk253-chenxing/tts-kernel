@@ -19,6 +19,10 @@
 - **NDJSON 交互加固（2026-12-24）**：请求可带关联 id `rid`，回执原样回显（客户端按 rid 精确匹配，旧客户端仍按顺序匹配）；
   一次请求只回一行（`add` 部分失败把 `failed`/`errors` 并入 `added`）；新增 `remove` op（彻底移除任务记录并停止后台自动做种，不删磁盘文件）；
   `add` 每 URL 独立 90s 预算、总 100s；`seedName` 生效；`category` 支持多级相对目录；文件名 255 字节上限；重启后复位 `seeding`。
+- **安全审查修复（2026-12-25）**：后处理期间 `postProcessing` 不算终态（`Wait` 等后处理完成）；解压拒绝覆盖已有文件、拒绝 `extractDir`/分类目录的符号链接祖先、
+  限制条目数 20000、允许 tar 包内安全相对符号链接；`jsRuntime` 默认仅 goja 沙箱（不能自行回退 node，`auto` 需显式）；SFTP 默认校验主机密钥（`~/.ssh/known_hosts`，缺失即拒绝，
+  仅 `sshInsecureIgnoreHostKey` 显式跳过）；敏感头按关键词统一匹配并补 https→http 降级剥离；扩展 hook 限制并发且不继承完整环境；NDJSON 长操作并发上限 8、任务上限 20000；
+  yt-dlp/扩展解析拒绝 `-` 开头 URL（yt-dlp 加 `--`）；ED2K 增加符号链接检查。
 - **功能组合修复（2026-12-24，第二轮自查）**：`AutoSeed`/`SeedOnly` 真正上传（anacrolix 需 `cfg.Seed=true`）；后处理失败只记 `postStatus` 不把下载标 failed；
   `saveState`/`RemoveResult` 同锁串行化（已移除任务不会复活）；分类换目录后重新预留文件名（避免同名覆盖）；`extractDelete` 在 `postScript` 之后执行；
   新增 `extractedOwned`（预存在解压目录不整目录删）；`seedOnly` 进度 100%、前台做种标记 `seeding`、暂停做种后恢复不重新下载（`seeded`）；

@@ -497,6 +497,15 @@ func optionsFromAria2(raw map[string]any) (engine.Options, bool) {
 			}
 		}
 	}
+	if v := str("ssh-host-key"); v != "" {
+		o.SSHHostKey = v
+	}
+	if v := str("ssh-known-hosts"); v != "" {
+		o.SSHKnownHosts = v
+	}
+	if v := str("ssh-insecure-ignore-host-key"); v == "true" {
+		o.SSHInsecureIgnoreHostKey = true
+	}
 	if v := str("seed-time"); v != "" && v != "0" {
 		// aria2 的 seed-time 是分钟；映射到内核的 BTSeedTimeMs（毫秒）
 		if n, err := strconv.ParseFloat(v, 64); err == nil && n > 0 {

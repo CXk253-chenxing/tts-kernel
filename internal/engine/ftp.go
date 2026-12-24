@@ -151,9 +151,16 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 	}
 	defer fh.Close()
 
+	// 只有本任务之前确实下过数据（Downloaded>0，说明是暂停/失败后的续传）才复用 .part；
+	// 新任务若遇到同名残留 .part（旧任务或其它来源留下的），不能直接 append —— 否则会把不同文件拼在一起。
 	var offset int64
-	if fi, ferr := fh.Stat(); ferr == nil {
-		offset = fi.Size()
+	if ts.task.Downloaded > 0 {
+		if fi, ferr := fh.Stat(); ferr == nil {
+			offset = fi.Size()
+		}
+	}
+	if offset == 0 {
+		_ = fh.Truncate(0)
 	}
 	if sizeErr == nil && size >= 0 && offset > size {
 		offset = 0

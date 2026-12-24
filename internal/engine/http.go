@@ -124,8 +124,22 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 
 // sensitiveHeader 返回该请求头是否属于「不应发给第三方主机」的敏感头。
 func sensitiveHeader(lk string) bool {
-	switch lk {
-	case "authorization", "cookie", "proxy-authorization", "x-ssh-key", "x-api-key", "x-auth-token":
+	// 统一规则：头名里出现凭据类关键词就视为敏感（覆盖各厂商自定义头，不依赖固定清单）
+	for _, kw := range []string{
+		"auth", "token", "secret", "password", "passwd", "cookie", "session",
+		"credential", "signature", "api-key", "apikey", "private-key", "x-ssh-key",
+		"referer",
+	} {
+		if strings.Contains(lk, kw) {
+			return true
+		}
+	}
+	// 常见「key」类头（x-api-key / x-goog-api-key / x-functions-key / ocp-apim-subscription-key 等）
+	if strings.HasSuffix(lk, "-key") || lk == "key" {
+		return true
+	}
+	// 云厂商签名/凭据前缀（x-goog-* / x-amz-*）
+	if strings.HasPrefix(lk, "x-goog-") || strings.HasPrefix(lk, "x-amz-") {
 		return true
 	}
 	return false
@@ -140,13 +154,15 @@ func applyHeaders(req *http.Request, opts Options) {
 		ua = userAgent
 	}
 	req.Header.Set("User-Agent", ua)
-	sameHost := opts.originHost == "" || req.URL == nil || req.URL.Host == opts.originHost
+	sameHost := opts.originHost == "" || req.URL == nil || strings.EqualFold(req.URL.Host, opts.originHost)
+	// https → http 降级：即使是同 host，也不应把凭据发到明文连接上
+	downgrade := opts.originScheme == "https" && req.URL != nil && strings.EqualFold(req.URL.Scheme, "http")
 	for k, v := range opts.Headers {
 		lk := strings.ToLower(k)
 		if lk == "range" || lk == "if-range" || lk == "accept-encoding" {
 			continue
 		}
-		if !sameHost && sensitiveHeader(lk) {
+		if (!sameHost || downgrade) && sensitiveHeader(lk) {
 			continue
 		}
 		req.Header.Set(k, v)
@@ -160,9 +176,17 @@ func withRedirectPolicy(c *http.Client) *http.Client {
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")
 		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			for _, k := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-SSH-Key", "X-Api-Key", "X-Auth-Token"} {
-				req.Header.Del(k)
+		if len(via) > 0 {
+			crossHost := !strings.EqualFold(req.URL.Host, via[0].URL.Host)
+			// https → http 降级（即使同 host）也剥离敏感头，避免凭据走明文
+			downgrade := strings.EqualFold(via[0].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http")
+			if crossHost || downgrade {
+				// 剥离所有敏感头（不依赖固定清单，避免新增凭据头漏网）
+				for k := range req.Header {
+					if sensitiveHeader(strings.ToLower(k)) {
+						req.Header.Del(k)
+					}
+				}
 			}
 		}
 		return nil
@@ -498,6 +522,11 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	ts.mu.Unlock()
 	if u, err := url.Parse(t.URL); err == nil {
 		opts.originHost = u.Host // 敏感头只发给任务主 URL 的 host
+		opts.originScheme = strings.ToLower(u.Scheme)
+		ts.mu.Lock()
+		ts.task.Options.originHost = opts.originHost
+		ts.task.Options.originScheme = opts.originScheme
+		ts.mu.Unlock()
 	}
 
 	switch proto := DetectProtocol(t.URL); proto {
@@ -1376,6 +1405,10 @@ func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath
 		oldDir := filepath.Dir(finalPath)
 		dir := applyCategoryToDir(oldDir, opts, filepath.Base(finalPath))
 		if dir != oldDir {
+			// 分类目录可能是预先存在的符号链接（如 Videos -> /outside）：拒绝写入
+			if err := checkNoSymlinkChain(oldDir, filepath.Join(dir, "x")); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return err
 			}

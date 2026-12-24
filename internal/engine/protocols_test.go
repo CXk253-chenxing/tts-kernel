@@ -264,14 +264,23 @@ func TestSFTPHostKeyVerification(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// 未配置 sshHostKey / sshKnownHosts → 兼容旧行为（功能优先，不校验）
+	// 未配置 sshHostKey / sshKnownHosts → 默认拒绝（不再无条件跳过主机密钥校验）
 	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	done, _ := eng.Wait(ctx, task.ID)
-	if done.Status != StatusCompleted {
-		t.Fatalf("default sftp should work without host key config, got status=%s err=%q", done.Status, done.Error)
+	if done.Status != StatusFailed || !(strings.Contains(done.Error, "主机密钥") || strings.Contains(done.Error, "known_hosts") || strings.Contains(done.Error, "knownhosts")) {
+		t.Fatalf("默认应要求主机密钥校验，got status=%s err=%q", done.Status, done.Error)
+	}
+	// 显式关闭校验 → 可以下载
+	taskInsecure, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHInsecureIgnoreHostKey: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneInsecure, _ := eng.Wait(ctx, taskInsecure.ID)
+	if doneInsecure.Status != StatusCompleted {
+		t.Fatalf("显式 sshInsecureIgnoreHostKey=true 应允许下载，got status=%s err=%q", doneInsecure.Status, doneInsecure.Error)
 	}
 	// 显式给了不存在的 known_hosts → 拒绝
 	taskBad, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Connections: 1, SSHKnownHosts: filepath.Join(t.TempDir(), "no-such-known-hosts")})
@@ -300,5 +309,65 @@ func TestSFTPHostKeyVerification(t *testing.T) {
 	done3, _ := eng.Wait(ctx, task3.ID)
 	if done3.Status != StatusCompleted {
 		t.Fatalf("expected success with correct host key, got status=%s err=%q", done3.Status, done3.Error)
+	}
+}
+
+// TestFTPDoesNotResumeStalePartFromOtherTask：新任务不能继承同名残留 .part（否则会把不同文件拼在一起）。
+func TestFTPDoesNotResumeStalePartFromOtherTask(t *testing.T) {
+	payload := []byte("0123456789-ftp-payload")
+	srv := startFakeFTPServer(t, map[string][]byte{"/x.bin": payload})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "x.bin.part"), []byte("XXXX"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	task, err := eng.Add("ftp://user:pass@"+srv.addr()+"/x.bin", Options{Dir: dir, Name: "x.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, werr := eng.Wait(ctx, task.ID); werr != nil || f.Status != StatusCompleted {
+		t.Fatalf("ftp task failed: %+v err=%v", f, werr)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "x.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("stale .part 被错误续传：got %q want %q", got, payload)
+	}
+}
+
+// TestSFTPDoesNotResumeStalePartFromOtherTask：同上（SFTP）。
+func TestSFTPDoesNotResumeStalePartFromOtherTask(t *testing.T) {
+	payload := []byte("0123456789-sftp-payload")
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "blob.bin")
+	if err := os.WriteFile(src, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addr, pubLine, stop := startSFTPServer(t, "u", "p")
+	defer stop()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin.part"), []byte("ZZZZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	task, err := eng.Add("sftp://u:p@"+addr+src, Options{Dir: dir, Name: "blob.bin", Connections: 1, SSHHostKey: pubLine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, werr := eng.Wait(ctx, task.ID); werr != nil || f.Status != StatusCompleted {
+		t.Fatalf("sftp task failed: %+v err=%v", f, werr)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "blob.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("stale .part 被错误续传：got %q want %q", got, payload)
 	}
 }

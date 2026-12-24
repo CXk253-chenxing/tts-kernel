@@ -41,6 +41,7 @@ func TestTorrentDownloadFromLocalSeeder(t *testing.T) {
 	scfg.NoDHT = true
 	scfg.DisableTrackers = true
 	scfg.NoDefaultPortForwarding = true
+	scfg.ListenPort = 0 // 用临时端口，避免默认 42069 与其它测试/进程冲突
 	seeder, err := torrent.NewClient(scfg)
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +142,7 @@ func TestTorrentSelectiveFiles(t *testing.T) {
 	scfg.NoDHT = true
 	scfg.DisableTrackers = true
 	scfg.NoDefaultPortForwarding = true
+	scfg.ListenPort = 0 // 用临时端口，避免默认 42069 与其它测试/进程冲突
 	seeder, err := torrent.NewClient(scfg)
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +210,7 @@ func TestTorrentSeedStopsByTime(t *testing.T) {
 	scfg.NoDHT = true
 	scfg.DisableTrackers = true
 	scfg.NoDefaultPortForwarding = true
+	scfg.ListenPort = 0 // 用临时端口，避免默认 42069 与其它测试/进程冲突
 	seeder, err := torrent.NewClient(scfg)
 	if err != nil {
 		t.Fatal(err)

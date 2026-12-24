@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -682,5 +683,142 @@ func TestTerminalEventBeforeWaitReturns(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Wait 返回时应已广播 completed 状态事件，实际事件=%v", got)
+	}
+}
+
+// TestWaitWaitsForPostProcessing：后处理（解压/脚本/webhook）完成前，Wait 不应返回终态。
+func TestWaitWaitsForPostProcessing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-length", "5")
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "slow.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	task, err := eng.Add(srv.URL+"/f.bin", Options{Dir: dir, Name: "f.bin", PostScript: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, werr := eng.Wait(ctx, task.ID)
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	elapsed := time.Since(start)
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("Wait 在后处理完成前就返回了（%s）", elapsed)
+	}
+	if done.PostProcessing {
+		t.Fatal("Wait 返回时 PostProcessing 应为 false")
+	}
+	if !strings.Contains(done.PostStatus, "脚本执行成功") {
+		t.Fatalf("Wait 返回时 PostStatus 应已就绪，got %q", done.PostStatus)
+	}
+}
+
+// TestExtractDirAncestorSymlinkRejected：extractDir 路径中的符号链接祖先不能把解压引到任务目录之外。
+func TestExtractDirAncestorSymlinkRejected(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "dl")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	zipPath := filepath.Join(base, "pkg.zip")
+	writeStoredZip(t, zipPath, map[string]string{"pwn.txt": "pwned"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := os.ReadFile(zipPath)
+		w.Header().Set("content-length", fmt.Sprint(len(b)))
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	task, err := eng.Add(srv.URL+"/pkg.zip", Options{Dir: dir, Name: "pkg.zip", AutoExtract: true, ExtractDir: "link/sub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, werr := eng.Wait(ctx, task.ID)
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("下载本身应完成（后处理失败只记 postStatus），got %s", done.Status)
+	}
+	if !strings.Contains(done.PostStatus, "不安全") {
+		t.Fatalf("PostStatus 应记录解压目录不安全，got %q", done.PostStatus)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "sub", "pwn.txt")); !os.IsNotExist(err) {
+		t.Fatalf("文件不应被写到任务目录之外: err=%v", err)
+	}
+}
+
+// TestExtractRefusesOverwriteExisting：解压不能覆盖预先存在的普通文件。
+func TestExtractRefusesOverwriteExisting(t *testing.T) {
+	base := t.TempDir()
+	zipPath := filepath.Join(base, "pkg.zip")
+	writeStoredZip(t, zipPath, map[string]string{"victim.txt": "OVERWRITTEN"})
+	dest := filepath.Join(base, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dest, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AutoExtractArchive(zipPath, dest); err == nil {
+		t.Fatal("覆盖已存在文件应被拒绝")
+	}
+	b, _ := os.ReadFile(victim)
+	if string(b) != "original" {
+		t.Fatalf("原有文件内容不应被改动: %q", b)
+	}
+}
+
+// TestExtractTarAllowsSafeRelativeSymlink：包内相对符号链接（Node 发行包 bin/npm 这种）应允许，
+// 但逃逸/绝对链接仍拒绝。
+func TestExtractTarAllowsSafeRelativeSymlink(t *testing.T) {
+	base := t.TempDir()
+	mk := func(path string, linkName string) string {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tw := tar.NewWriter(f)
+		_ = tw.WriteHeader(&tar.Header{Name: "lib/", Typeflag: tar.TypeDir, Mode: 0o755})
+		_ = tw.WriteHeader(&tar.Header{Name: "lib/npm.js", Typeflag: tar.TypeReg, Mode: 0o644, Size: 3})
+		_, _ = tw.Write([]byte("abc"))
+		_ = tw.WriteHeader(&tar.Header{Name: "bin/", Typeflag: tar.TypeDir, Mode: 0o755})
+		_ = tw.WriteHeader(&tar.Header{Name: "bin/npm", Typeflag: tar.TypeSymlink, Linkname: linkName, Mode: 0o777})
+		_ = tw.Close()
+		_ = f.Close()
+		return path
+	}
+	safe := mk(filepath.Join(base, "safe.tar"), "../lib/npm.js")
+	out := filepath.Join(base, "safe_out")
+	ex, err := AutoExtractArchive(safe, out)
+	if err != nil {
+		t.Fatalf("包内相对符号链接应允许: %v", err)
+	}
+	link, lerr := os.Readlink(filepath.Join(ex, "bin", "npm"))
+	if lerr != nil || link != "../lib/npm.js" {
+		t.Fatalf("符号链接不符: %q err=%v", link, lerr)
+	}
+	escape := mk(filepath.Join(base, "escape.tar"), "../../etc/passwd")
+	if _, err := AutoExtractArchive(escape, filepath.Join(base, "escape_out")); err == nil {
+		t.Fatal("逃逸的符号链接应被拒绝")
 	}
 }

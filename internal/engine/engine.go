@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,6 +42,7 @@ type Engine struct {
 	overseasHosts  []string
 	ed2kServers    []string
 	btGlobal       *rate.Limiter
+	maxTasks       int // 任务总数上限（防解析展开/批量 add 打爆内存），默认 20000
 
 	hostSemMu sync.Mutex
 	hostSems  map[string]chan struct{}
@@ -79,6 +81,9 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers}
 	if e.hostLimit <= 0 {
 		e.hostLimit = 32
+	}
+	if e.maxTasks <= 0 {
+		e.maxTasks = 20000
 	}
 	e.hostSems = map[string]chan struct{}{}
 	e.reserved = map[string]string{}
@@ -209,6 +214,12 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 		return nil, fmt.Errorf("empty url")
 	}
 	opts = normalizeOptions(opts)
+	// 记录任务主 URL 的 host：后续子请求（镜像/分片/重定向）跨 host 时据此剥离敏感请求头。
+	// 必须写进任务 Options，下载各协议路径都会重新读取它（只在 download() 局部设置会漏给镜像）。
+	if u, err := neturl.Parse(url); err == nil && u.Host != "" {
+		opts.originHost = u.Host
+		opts.originScheme = strings.ToLower(u.Scheme)
+	}
 	// 文件名只能是纯文件名：拒绝路径分隔符与 ..（防止写到 dir 之外）。
 	if opts.Name != "" && sanitizeName(opts.Name) != opts.Name {
 		return nil, fmt.Errorf("invalid file name %q: must be a plain file name (no path separators or ..)", opts.Name)
@@ -222,6 +233,10 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 		limiter: NewLimiter(opts.SpeedLimit),
 	}
 	e.mu.Lock()
+	if e.maxTasks > 0 && len(e.tasks) >= e.maxTasks {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("任务数已达上限（%d），请先清理已结束任务", e.maxTasks)
+	}
 	e.tasks[ts.task.ID] = ts
 	e.mu.Unlock()
 	if e.maxConcurrent > 0 {
@@ -364,11 +379,14 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 	if err == nil && ts.task.Status == StatusCompleted {
 		taskSnap := ts.task
 		if taskSnap.Options.AutoExtract || taskSnap.Options.PostScript != "" || len(taskSnap.Options.Webhooks) > 0 {
+			// 后处理期间对外不算终态（见 Task.PostProcessing / Wait / 插件 waitTask）
+			ts.task.PostProcessing = true
 			ts.mu.Unlock()
 			ctxPost, cancelPost := context.WithTimeout(context.Background(), 30*time.Minute)
 			extraDir, postSummary, postErr := RunPostProcess(ctxPost, &taskSnap)
 			cancelPost()
 			ts.mu.Lock()
+			ts.task.PostProcessing = false
 			ts.task.ExtractedDir = extraDir
 			ts.task.ExtractedOwned = taskSnap.ExtractedOwned
 			ts.task.PostStatus = postSummary
@@ -506,12 +524,16 @@ func (e *Engine) Wait(ctx context.Context, id string) (*Task, error) {
 	for {
 		ts.mu.Lock()
 		st := ts.task.Status
+		posting := ts.task.PostProcessing
 		doneCh := ts.doneCh
 		t := ts.task
 		ts.mu.Unlock()
 		switch st {
 		case StatusCompleted, StatusFailed, StatusCanceled, StatusPaused:
-			return &t, nil
+			// 后处理（解压/脚本/webhook）仍在进行时不算终态，继续等待
+			if !(st == StatusCompleted && posting) {
+				return &t, nil
+			}
 		}
 		select {
 		case <-doneCh:

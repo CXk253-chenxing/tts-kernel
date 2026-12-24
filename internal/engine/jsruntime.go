@@ -116,7 +116,14 @@ func runJSResolverGoja(ctx context.Context, rawURL string, scriptPath string, op
 					parts = append(parts, "null")
 					continue
 				}
-				parts = append(parts, a.String())
+				sv := a.String()
+				if len(sv) > 1<<20 {
+					// 单参数过大：直接打断，避免在 cap 检查前构造超大字符串
+					overflow = true
+					vm.Interrupt("console argument too large")
+					return goja.Undefined()
+				}
+				parts = append(parts, sv)
 			}
 			appendOut(dst, strings.Join(parts, " ")+"\n")
 			return goja.Undefined()

@@ -466,6 +466,16 @@ func cmdServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
 
+	// 长操作（add/resolve/remove）并发上限：避免大量请求同时展开/解析打爆 goroutine 与内存
+	longOpSem := make(chan struct{}, 8)
+	acquireLong := func() bool {
+		select {
+		case longOpSem <- struct{}{}:
+			return true
+		default:
+			return false
+		}
+	}
 	var outMu sync.Mutex
 	write := func(v any) {
 		outMu.Lock()
@@ -543,8 +553,13 @@ func cmdServe(args []string) int {
 		}
 		switch req.Op {
 		case "add":
+			if !acquireLong() {
+				reply(map[string]any{"ev": "error", "message": "内核繁忙：并发操作过多，请稍后重试"})
+				continue
+			}
 			// 长操作放到 goroutine：内核不再串行阻塞，add 期间 list/pause/cancel/remove 仍可立即处理。
 			go func(req rpcRequest, reply func(map[string]any)) {
+				defer func() { <-longOpSem }()
 				opts := engine.Options{}
 				if req.Options != nil {
 					opts = *req.Options
@@ -601,7 +616,12 @@ func cmdServe(args []string) int {
 			// 从内核彻底移除任务记录：进行中的先取消；若该 BT 任务在后台自动做种，一并停止做种并关闭 torrent client。
 			// 只删记录与运行态，不删磁盘文件（插件按 deleteFile 自行处理文件）。
 			// RemoveResult 可能等待任务取消（最多 5s），放 goroutine 避免阻塞其它 op。
+			if !acquireLong() {
+				reply(map[string]any{"ev": "error", "message": "内核繁忙：并发操作过多，请稍后重试"})
+				continue
+			}
 			go func(req rpcRequest, reply func(map[string]any)) {
+				defer func() { <-longOpSem }()
 				if req.ID == "" {
 					reply(map[string]any{"ev": "error", "message": "remove 需要 id"})
 					return
@@ -642,8 +662,13 @@ func cmdServe(args []string) int {
 			eng.SetGlobalRate(req.Rate)
 			reply(map[string]any{"ev": "ok", "op": "limit", "rate": req.Rate})
 		case "resolve":
+			if !acquireLong() {
+				reply(map[string]any{"ev": "error", "message": "内核繁忙：并发操作过多，请稍后重试"})
+				continue
+			}
 			// 只解析（不下载）：返回解析出的直链/播放列表/目录树列表（长操作，放 goroutine 不阻塞其它 op）
 			go func(req rpcRequest, reply func(map[string]any)) {
+				defer func() { <-longOpSem }()
 				opts := engine.Options{}
 				if req.Options != nil {
 					opts = *req.Options

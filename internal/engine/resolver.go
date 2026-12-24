@@ -276,7 +276,10 @@ func resolveYTDLPDirect(ctx context.Context, rawURL string, opts Options, auto b
 		args = append(args, "--no-playlist")
 	}
 	args = append(args, opts.ResolverArgs...)
-	args = append(args, rawURL)
+	if strings.HasPrefix(rawURL, "-") {
+		return nil, fmt.Errorf("非法 URL：不能以 - 开头（防止选项注入）")
+	}
+	args = append(args, "--", rawURL)
 	out, err := runResolverCommand(ctx, lookBin, args, []string{"TTS_RESOLVER_URL=" + rawURL}, resolverTimeout(opts))
 	if err != nil {
 		return nil, err
@@ -521,7 +524,16 @@ func resolveWithJS(ctx context.Context, rawURL string, opts Options) ([]Resolved
 			return nil, nerr
 		}
 		return parseResolverJSON(out)
-	case "", "auto":
+	case "": // 默认：只用内置 goja 沙箱（脚本不能自己触发回退到完整 Node，避免沙箱逃逸）
+		out, gerr := runJSResolverGoja(ctx, rawURL, absScript, opts)
+		if gerr != nil {
+			if errors.Is(gerr, errJSSandboxUnsupported) {
+				return nil, fmt.Errorf("%w: 内置 goja 沙箱不支持该脚本使用的 Node API（%v）；如需完整 Node 兼容请显式设置 jsRuntime=node（或 auto，允许沙箱不支持时回退外部 node）", ErrNeedNode, gerr)
+			}
+			return nil, gerr
+		}
+		return parseResolverJSON(out)
+	case "auto": // 显式选择：goja 优先，脚本用到 Node API 时回退外部 node
 		out, gerr := runJSResolverGoja(ctx, rawURL, absScript, opts)
 		if gerr == nil {
 			return parseResolverJSON(out)

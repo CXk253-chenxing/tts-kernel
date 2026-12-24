@@ -1,12 +1,16 @@
 package engine
 
 import (
+	"archive/zip"
 	"context"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 文件名必须是纯文件名：路径分隔符 / .. 一律拒绝（防止写出 dir 之外）。
@@ -203,5 +207,226 @@ func TestDASHTimelineCaps(t *testing.T) {
 	}
 	if len(got) > 64 {
 		t.Fatalf("width cap failed: %q", got)
+	}
+}
+
+// TestMirrorDoesNotReceiveSensitiveHeaders：分段下载的镜像（不同 host）不应收到 Cookie/Authorization 等敏感头。
+// 回归：originHost 之前只写在 download() 的局部 opts 里，segmentOnce 重新读取 ts.task.Options 时丢失，
+// 导致实际下载请求把敏感头发给了镜像 host。
+func TestMirrorDoesNotReceiveSensitiveHeaders(t *testing.T) {
+	payload := make([]byte, 128*1024)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	var primarySawAuth, mirrorSawSensitive bool
+	var mirrorRequests int
+	serveRange := func(w http.ResponseWriter, r *http.Request, count *int) bool {
+		rng := r.Header.Get("Range")
+		if rng == "" {
+			w.WriteHeader(200)
+			return false
+		}
+		var start, end int64
+		if _, err := fmt.Sscanf(rng, "bytes=%d-%d", &start, &end); err != nil {
+			w.WriteHeader(400)
+			return false
+		}
+		if end >= int64(len(payload)) {
+			end = int64(len(payload)) - 1
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", end-start+1))
+		w.WriteHeader(206)
+		if *count > 0 {
+			_, _ = w.Write(payload[start : end+1])
+		}
+		*count++
+		return true
+	}
+	primaryCount := 0
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			primarySawAuth = true
+		}
+		if primaryCount == 0 { // 第一次是 probe（Range 0-0）
+			serveRange(w, r, &primaryCount)
+			return
+		}
+		primaryCount++
+		w.WriteHeader(500) // 之后的真实分片请求失败，迫使切换到镜像
+	}))
+	defer primary.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Api-Key") != "" {
+			mirrorSawSensitive = true
+		}
+		mirrorRequests++
+		if r.Header.Get("Range") == "bytes=0-0" {
+			// 镜像探测请求
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(206)
+			return
+		}
+		serveRange(w, r, &mirrorRequests)
+	}))
+	defer mirror.Close()
+
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	task, err := eng.Add(primary.URL+"/f.bin", Options{
+		Dir: t.TempDir(), Name: "f.bin", Connections: 4, Retries: 3,
+		Headers: map[string]string{"Authorization": "Bearer secret", "Cookie": "sid=1", "X-Api-Key": "k"},
+		Mirrors: []string{mirror.URL + "/f.bin"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, werr := eng.Wait(ctx, task.ID); werr != nil || f.Status != StatusCompleted {
+		t.Fatalf("任务应通过镜像完成: %+v err=%v", f, werr)
+	}
+	if !primarySawAuth {
+		t.Error("主源（同 host）应收到敏感头")
+	}
+	if mirrorSawSensitive {
+		t.Error("镜像（不同 host）不应收到 Authorization/Cookie/X-Api-Key")
+	}
+}
+
+// TestDefaultExtractDirRejectsDotDotBase：归档名去后缀后是 "." / ".." 时，默认解压目录不得逃逸下载目录
+// （例如 "...zip" → base ".." → 之前会解压到父目录）。
+func TestDefaultExtractDirRejectsDotDotBase(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"...zip", "...tar.gz", "...rar", "...7z", "..tar.gz"} {
+		dir, err := defaultExtractDir(filepath.Join(base, name), Options{})
+		if err != nil {
+			t.Fatalf("%s: 不应报错: %v", name, err)
+		}
+		rel, rerr := filepath.Rel(base, dir)
+		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			t.Fatalf("%s: 解压目录逃逸：%q (rel=%q err=%v)", name, dir, rel, rerr)
+		}
+	}
+	// 正常名字仍按去掉后缀命名
+	dir, err := defaultExtractDir(filepath.Join(base, "pkg.tar.gz"), Options{})
+	if err != nil || dir != filepath.Join(base, "pkg") {
+		t.Fatalf("正常归档默认解压目录不符: %q err=%v", dir, err)
+	}
+}
+
+// TestExtractFailureKeepsPreexistingFile：解压失败时不能删除预先存在的同名文件（之前会按 written 全删）。
+func TestExtractFailureKeepsPreexistingFile(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "bad.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("victim.txt")
+	_, _ = w.Write([]byte("overwritten"))
+	w2, _ := zw.Create("../evil.txt")
+	_, _ = w2.Write([]byte("evil"))
+	_ = zw.Close()
+	_ = f.Close()
+
+	dest := filepath.Join(dir, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dest, "victim.txt")
+	if err := os.WriteFile(victim, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AutoExtractArchive(zipPath, dest); err == nil {
+		t.Fatal("含 ../ 条目的 zip 应解压失败")
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("预先存在的同名文件不应被清理删除: %v", err)
+	}
+}
+
+// TestExtractRejectsSymlinkDirEscape：解压目标里预先存在的符号链接目录不能把文件引到 dest 之外。
+func TestExtractRejectsSymlinkDirEscape(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dest, "sub")); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	zipPath := filepath.Join(dir, "pkg.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("sub/pwn.txt")
+	_, _ = w.Write([]byte("pwned"))
+	_ = zw.Close()
+	_ = f.Close()
+	if _, err := AutoExtractArchive(zipPath, dest); err == nil {
+		t.Fatal("经符号链接目录的条目应被拒绝")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "pwn.txt")); !os.IsNotExist(err) {
+		t.Fatalf("文件不应被写到 dest 之外: err=%v", err)
+	}
+}
+
+// TestCategorySymlinkDirRejected：分类目录（category/autoClassify）若指向已有符号链接目录，必须拒绝写入。
+func TestCategorySymlinkDirRejected(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "Videos")); err != nil {
+		t.Skipf("无法创建符号链接: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-length", "5")
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	task, err := eng.Add(srv.URL+"/movie.mkv", Options{Dir: dir, Name: "movie.mkv", AutoClassify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, werr := eng.Wait(ctx, task.ID)
+	if werr != nil || done.Status != StatusFailed {
+		t.Fatalf("分类目录为符号链接时应失败: status=%s err=%v werr=%v", done.Status, done.Error, werr)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "movie.mkv")); !os.IsNotExist(err) {
+		t.Fatalf("不应写入符号链接指向的外部目录: err=%v", err)
+	}
+}
+
+// TestApplyHeadersHTTPSDowngrade：https 任务在 https→http 降级（或跨 host）时不应发送敏感头。
+func TestApplyHeadersHTTPSDowngrade(t *testing.T) {
+	opts := Options{
+		originHost: "origin.example", originScheme: "https",
+		Headers: map[string]string{"Authorization": "Bearer x", "Private-Token": "p", "X-Goog-Meta": "g", "X-Custom": "c"},
+	}
+	req, _ := http.NewRequest("GET", "http://origin.example/a", nil)
+	applyHeaders(req, opts)
+	if req.Header.Get("Authorization") != "" || req.Header.Get("Private-Token") != "" || req.Header.Get("X-Goog-Meta") != "" {
+		t.Fatalf("https→http 降级时敏感头应被剥离: %v", req.Header)
+	}
+	if req.Header.Get("X-Custom") != "c" {
+		t.Fatal("非敏感头应保留")
+	}
+	req2, _ := http.NewRequest("GET", "https://origin.example/a", nil)
+	applyHeaders(req2, opts)
+	if req2.Header.Get("Authorization") != "Bearer x" || req2.Header.Get("Private-Token") != "p" {
+		t.Fatalf("同 host 且同为 https 时应发送敏感头: %v", req2.Header)
 	}
 }

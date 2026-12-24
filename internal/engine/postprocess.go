@@ -26,6 +26,7 @@ import (
 )
 
 const (
+	maxExtractEntries         = 20000
 	maxExtractFileSize  int64 = 4 << 30 // 单文件最大 4GB
 	maxExtractTotalSize int64 = 8 << 30 // 总解压大小最大 8GB
 	postScriptTimeout         = 5 * time.Minute
@@ -159,12 +160,13 @@ func safeExtractTarget(destDir, entryName string) (string, error) {
 }
 
 // writeLimitedFile 将 r 的内容写入 target（权限 0644），限制单文件和累计总字节数。
-func writeLimitedFile(target string, r io.Reader, budget *int64, written *[]string) error {
-	*written = append(*written, target)
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+// destRoot 是解压根目录：target 必须在其内，且沿途已存在的目录不能是符号链接。
+// 只有「本次新建」的文件才记入 written（失败清理时不会误删预先存在的同名文件）。
+func writeLimitedFile(destRoot, target string, r io.Reader, budget *int64, written *[]string) error {
+	if err := checkNoSymlinkChain(destRoot, target); err != nil {
 		return err
 	}
-	// 若目标已存在且是符号链接则拒绝，防止通过预先放置的 symlink 逃逸
+	existed := false
 	if fi, err := os.Lstat(target); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("拒绝覆盖符号链接: %s", target)
@@ -172,8 +174,17 @@ func writeLimitedFile(target string, r io.Reader, budget *int64, written *[]stri
 		if fi.IsDir() {
 			return fmt.Errorf("目标路径已是目录: %s", target)
 		}
+		existed = true
 	}
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if existed {
+		// 不覆盖预先存在的文件：归档内容可能覆盖用户原有文件（数据丢失 / 配置投毒）
+		return fmt.Errorf("目标文件已存在，拒绝覆盖: %s", target)
+	}
+	*written = append(*written, target)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -206,7 +217,10 @@ func copyWithLimit(w io.Writer, r io.Reader, budget *int64) (int64, error) {
 	return n, err
 }
 
-func makeExtractDirs(target string) error {
+func makeExtractDirs(destRoot, target string) error {
+	if err := checkNoSymlinkChain(destRoot, filepath.Join(target, "x")); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return err
 	}
@@ -220,6 +234,10 @@ func AutoExtractArchive(archivePath, destDir string) (string, error) {
 	destAbs, err := filepath.Abs(destDir)
 	if err != nil {
 		return "", err
+	}
+	// 解压目标目录本身不能是符号链接（否则归档内容会被写到链接指向的外部目录）
+	if fi, lerr := os.Lstat(destAbs); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("拒绝解压到符号链接目录: %s", destAbs)
 	}
 	// 确保 destDir 存在；若失败清理时仅移除本次写入的内容
 	_, statErr := os.Stat(destAbs)
@@ -288,6 +306,9 @@ func extractZip(zipPath, destDir string, budget *int64, written *[]string) error
 		return fmt.Errorf("打开 zip 失败: %w", err)
 	}
 	defer zr.Close()
+	if len(zr.File) > maxExtractEntries {
+		return fmt.Errorf("归档条目过多（%d，上限 %d）", len(zr.File), maxExtractEntries)
+	}
 	for _, f := range zr.File {
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
@@ -298,7 +319,7 @@ func extractZip(zipPath, destDir string, budget *int64, written *[]string) error
 			return err
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
-			if err := makeExtractDirs(target); err != nil {
+			if err := makeExtractDirs(destDir, target); err != nil {
 				return err
 			}
 			continue
@@ -310,7 +331,7 @@ func extractZip(zipPath, destDir string, budget *int64, written *[]string) error
 		if err != nil {
 			return fmt.Errorf("读取 zip 条目 %s 失败: %w", f.Name, err)
 		}
-		werr := writeLimitedFile(target, rc, budget, written)
+		werr := writeLimitedFile(destDir, target, rc, budget, written)
 		cerr := rc.Close()
 		if werr != nil {
 			return fmt.Errorf("解压 %s 失败: %w", f.Name, werr)
@@ -328,6 +349,9 @@ func extract7z(p string, destDir string, budget *int64, written *[]string) error
 		return fmt.Errorf("打开 7z 失败: %w", err)
 	}
 	defer r.Close()
+	if len(r.File) > maxExtractEntries {
+		return fmt.Errorf("归档条目过多（%d，上限 %d）", len(r.File), maxExtractEntries)
+	}
 	for _, f := range r.File {
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
@@ -338,7 +362,7 @@ func extract7z(p string, destDir string, budget *int64, written *[]string) error
 			return err
 		}
 		if mode.IsDir() || strings.HasSuffix(f.Name, "/") {
-			if err := makeExtractDirs(target); err != nil {
+			if err := makeExtractDirs(destDir, target); err != nil {
 				return err
 			}
 			continue
@@ -350,7 +374,7 @@ func extract7z(p string, destDir string, budget *int64, written *[]string) error
 		if err != nil {
 			return fmt.Errorf("打开 7z 条目 %s 失败: %w", f.Name, err)
 		}
-		werr := writeLimitedFile(target, rc, budget, written)
+		werr := writeLimitedFile(destDir, target, rc, budget, written)
 		cerr := rc.Close()
 		if werr != nil {
 			return fmt.Errorf("解压 7z 条目 %s 失败: %w", f.Name, werr)
@@ -368,6 +392,7 @@ func extractRar(p string, destDir string, budget *int64, written *[]string) erro
 		return fmt.Errorf("打开 rar 失败: %w", err)
 	}
 	defer rc.Close()
+	entries := 0
 	for {
 		hdr, err := rc.Next()
 		if errors.Is(err, io.EOF) {
@@ -379,6 +404,10 @@ func extractRar(p string, destDir string, budget *int64, written *[]string) erro
 		if hdr == nil {
 			continue
 		}
+		entries++
+		if entries > maxExtractEntries {
+			return fmt.Errorf("归档条目过多（上限 %d）", maxExtractEntries)
+		}
 		mode := hdr.Mode()
 		if hdr.LinkType != 0 || mode&os.ModeSymlink != 0 {
 			return fmt.Errorf("rar 包含链接条目，已拒绝: %s", hdr.Name)
@@ -388,7 +417,7 @@ func extractRar(p string, destDir string, budget *int64, written *[]string) erro
 			return err
 		}
 		if hdr.IsDir || mode.IsDir() {
-			if err := makeExtractDirs(target); err != nil {
+			if err := makeExtractDirs(destDir, target); err != nil {
 				return err
 			}
 			continue
@@ -396,7 +425,7 @@ func extractRar(p string, destDir string, budget *int64, written *[]string) erro
 		if hdr.UnPackedSize > maxExtractFileSize {
 			return fmt.Errorf("文件超过大小上限: %s", hdr.Name)
 		}
-		if err := writeLimitedFile(target, rc, budget, written); err != nil {
+		if err := writeLimitedFile(destDir, target, rc, budget, written); err != nil {
 			return fmt.Errorf("解压 rar 条目 %s 失败: %w", hdr.Name, err)
 		}
 	}
@@ -404,6 +433,7 @@ func extractRar(p string, destDir string, budget *int64, written *[]string) erro
 }
 
 func extractTar(tr *tar.Reader, destDir string, budget *int64, written *[]string) error {
+	entries := 0
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -415,9 +445,67 @@ func extractTar(tr *tar.Reader, destDir string, budget *int64, written *[]string
 		if hdr == nil {
 			continue
 		}
+		entries++
+		if entries > maxExtractEntries {
+			return fmt.Errorf("归档条目过多（上限 %d）", maxExtractEntries)
+		}
 		switch hdr.Typeflag {
-		case tar.TypeSymlink, tar.TypeLink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
-			return fmt.Errorf("tar 包含链接或特殊设备条目，已拒绝: %s", hdr.Name)
+		case tar.TypeSymlink:
+			// 允许包内相对符号链接（如 Node 发行包 bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js），
+			// 但链接目标必须解析后仍在 destDir 内；绝对路径 / 逃逸链接一律拒绝。
+			target, terr := safeExtractTarget(destDir, hdr.Name)
+			if terr != nil {
+				return terr
+			}
+			link := strings.ReplaceAll(hdr.Linkname, "\\", "/")
+			if link == "" || strings.HasPrefix(link, "/") || filepath.IsAbs(link) {
+				return fmt.Errorf("tar 包含绝对符号链接，已拒绝: %s -> %s", hdr.Name, hdr.Linkname)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(link)))
+			rel, rerr := filepath.Rel(destDir, resolved)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return fmt.Errorf("tar 符号链接逃逸目标目录，已拒绝: %s -> %s", hdr.Name, hdr.Linkname)
+			}
+			if err := checkNoSymlinkChain(destDir, filepath.Join(target, "x")); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if _, lerr := os.Lstat(target); lerr == nil {
+				return fmt.Errorf("目标已存在，拒绝覆盖: %s", target)
+			}
+			if err := os.Symlink(hdr.Linkname, target); err != nil {
+				return fmt.Errorf("创建 tar 符号链接失败: %w", err)
+			}
+			*written = append(*written, target)
+			continue
+		case tar.TypeLink:
+			// 硬链接：链接目标同样必须在 destDir 内
+			target, terr := safeExtractTarget(destDir, hdr.Name)
+			if terr != nil {
+				return terr
+			}
+			linkTarget, lterr := safeExtractTarget(destDir, hdr.Linkname)
+			if lterr != nil {
+				return fmt.Errorf("tar 硬链接目标非法: %s -> %s: %w", hdr.Name, hdr.Linkname, lterr)
+			}
+			if err := checkNoSymlinkChain(destDir, filepath.Join(target, "x")); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if _, lerr := os.Lstat(target); lerr == nil {
+				return fmt.Errorf("目标已存在，拒绝覆盖: %s", target)
+			}
+			if err := os.Link(linkTarget, target); err != nil {
+				return fmt.Errorf("创建 tar 硬链接失败: %w", err)
+			}
+			*written = append(*written, target)
+			continue
+		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			return fmt.Errorf("tar 包含特殊设备条目，已拒绝: %s", hdr.Name)
 		case tar.TypeXGlobalHeader:
 			continue
 		}
@@ -426,7 +514,7 @@ func extractTar(tr *tar.Reader, destDir string, budget *int64, written *[]string
 			return err
 		}
 		if hdr.Typeflag == tar.TypeDir || hdr.FileInfo().IsDir() {
-			if err := makeExtractDirs(target); err != nil {
+			if err := makeExtractDirs(destDir, target); err != nil {
 				return err
 			}
 			continue
@@ -437,7 +525,7 @@ func extractTar(tr *tar.Reader, destDir string, budget *int64, written *[]string
 		if hdr.Size > maxExtractFileSize {
 			return fmt.Errorf("文件超过大小上限: %s", hdr.Name)
 		}
-		if err := writeLimitedFile(target, tr, budget, written); err != nil {
+		if err := writeLimitedFile(destDir, target, tr, budget, written); err != nil {
 			return fmt.Errorf("解压 tar 条目 %s 失败: %w", hdr.Name, err)
 		}
 	}
@@ -500,7 +588,7 @@ func extractSingleGz(p, destDir string, budget *int64, written *[]string) error 
 	if err != nil {
 		return err
 	}
-	return writeLimitedFile(target, gz, budget, written)
+	return writeLimitedFile(destDir, target, gz, budget, written)
 }
 
 // defaultExtractDir 计算默认解压目标目录：
@@ -515,7 +603,18 @@ func defaultExtractDir(archivePath string, opts Options) (string, error) {
 	if !ok || strings.TrimSpace(base) == "" {
 		base = sanitizeName(filepath.Base(archivePath))
 	}
-	return filepath.Join(parent, base), nil
+	// 关键安全点：归档名去掉后缀后可能是 "." / ".."（例如文件名 "...zip" → base ".."），
+	// 直接 Join 会逃逸到下载目录的父目录（如 ~/Downloads → ~）。这里强制清洗为纯文件名。
+	base = sanitizeName(base)
+	if base == "" || base == "." || base == ".." {
+		base = "extracted"
+	}
+	dir := filepath.Join(parent, base)
+	rel, rerr := filepath.Rel(parent, dir)
+	if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("解压目录逃逸下载目录：%q", base)
+	}
+	return dir, nil
 }
 
 type cappedBuffer struct {
@@ -726,6 +825,12 @@ func RunPostProcess(ctx context.Context, task *Task) (extractedDir string, statu
 		destDir, derr := defaultExtractDir(fullPath, opts)
 		if derr != nil {
 			msg := "解压目录计算失败: " + derr.Error()
+			return "", msg, errors.New(msg)
+		}
+		// 解压目录路径上（从任务目录到 destDir）已存在的每一级都不能是符号链接，
+		// 否则 extractDir:"link/sub" 之类会被引到任务目录之外（H2）。
+		if cerr := checkNoSymlinkChain(filepath.Dir(fullPath), filepath.Join(destDir, "x")); cerr != nil {
+			msg := "解压目录不安全: " + cerr.Error()
 			return "", msg, errors.New(msg)
 		}
 		// 记录解压目录是否预先存在：删除任务时只有本次新建的目录才能整目录删除（见 ExtractedOwned）

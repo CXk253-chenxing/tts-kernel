@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -84,4 +85,44 @@ func safeRelJoin(dir, rel string) (string, bool) {
 		return dir, true
 	}
 	return filepath.Join(append([]string{dir}, clean...)...), true
+}
+
+// checkNoSymlinkChain 检查 target 在 root 之下的每一级「已存在」目录都不是符号链接，
+// 且 target 必须位于 root 内。用于解压 / 分类目录 / 脚本输出等落盘路径，防止预先放置的
+// 符号链接目录把写入引到 root 之外（例如 dest/sub -> /outside）。
+func checkNoSymlinkChain(root, target string) error {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(rootAbs, targetAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("路径不在目标目录内: %s", target)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := rootAbs
+	for i := 0; i < len(parts)-1; i++ {
+		if parts[i] == "" || parts[i] == "." {
+			continue
+		}
+		cur = filepath.Join(cur, parts[i])
+		fi, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				break // 后续目录将由 MkdirAll 新建
+			}
+			return lerr
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("路径包含符号链接目录，拒绝写入: %s", cur)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("路径包含非目录组件: %s", cur)
+		}
+	}
+	return nil
 }

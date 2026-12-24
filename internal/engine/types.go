@@ -92,7 +92,8 @@ type Options struct {
 	// DASH A/V 合并方式
 	MuxMode string `json:"muxMode,omitempty"` // auto（默认：内置纯 Go muxer → ffmpeg）| purego | ffmpeg | none
 
-	originHost string // 内部：任务主 URL 的 host（用于跨域时过滤敏感请求头，不序列化）
+	originHost   string // 内部：任务主 URL 的 host（用于跨域时过滤敏感请求头，不序列化）
+	originScheme string // 内部：任务主 URL 的 scheme（用于 https→http 降级时过滤敏感请求头）
 }
 
 // Segment 是一段连续的下载区间。Done 表示从 Begin 起已写入的字节数。
@@ -143,10 +144,13 @@ type Task struct {
 	// ExtractedOwned：解压目录是否为本次解压新建（false = 复用预先存在的目录）。
 	// 只有 owned 的目录才能在删除任务文件时整目录删除，避免误删用户原有文件。
 	ExtractedOwned bool   `json:"extractedOwned,omitempty"`
-	PostStatus     string `json:"postStatus,omitempty"`  // 后处理（解压/脚本/webhook）结果摘要
-	Seeding        bool   `json:"seeding,omitempty"`     // 是否处于做种阶段（前台 BTSeed / 后台 AutoSeed）
-	Seeded         bool   `json:"seeded,omitempty"`      // 下载已完整、已进入做种阶段（暂停后恢复时据此跳过重新下载）
-	SeedingDone    *bool  `json:"seedingDone,omitempty"` // 后台做种是否已结束
+	PostStatus     string `json:"postStatus,omitempty"` // 后处理（解压/脚本/webhook）结果摘要
+	// PostProcessing：下载已完成但后处理（解压/脚本/webhook）仍在进行。
+	// 期间任务对外不算终态（Wait / 插件 waitTask 继续等待），避免消费方拿到半成品。
+	PostProcessing bool  `json:"postProcessing,omitempty"`
+	Seeding        bool  `json:"seeding,omitempty"`     // 是否处于做种阶段（前台 BTSeed / 后台 AutoSeed）
+	Seeded         bool  `json:"seeded,omitempty"`      // 下载已完整、已进入做种阶段（暂停后恢复时据此跳过重新下载）
+	SeedingDone    *bool `json:"seedingDone,omitempty"` // 后台做种是否已结束
 }
 
 // BTTaskInfo 是 BT 任务的实时统计摘要（随任务列表/详情暴露）。

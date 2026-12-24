@@ -37,14 +37,23 @@ func sftpHostKeyCallback(opts Options) (ssh.HostKeyCallback, error) {
 			return fmt.Errorf("sftp host key mismatch for %s (got %s)", hostname, gotFp)
 		}, nil
 	}
-	// 未显式配置 sshHostKey / sshKnownHosts 时：按「功能优先」保持旧的兼容行为（不校验主机密钥），
-	// 避免升级后所有 SFTP 下载直接失败。需要防 MITM 时显式配置 sshHostKey 或 sshKnownHosts。
-	if opts.SSHKnownHosts == "" {
-		return ssh.InsecureIgnoreHostKey(), nil
+	// 默认必须校验主机密钥（防 MITM）：
+	//   - 未显式配置时使用 ~/.ssh/known_hosts；文件不存在则拒绝，并提示如何显式关闭；
+	//   - 只有显式 SSHInsecureIgnoreHostKey=true 才跳过校验（不推荐，仅测试/受控环境）。
+	knownHosts := strings.TrimSpace(opts.SSHKnownHosts)
+	if knownHosts == "" {
+		home, herr := os.UserHomeDir()
+		if herr != nil || home == "" {
+			return nil, fmt.Errorf("sftp: 未配置 sshHostKey/sshKnownHosts 且无法定位用户目录；请显式设置 sshHostKey/sshKnownHosts，或显式 sshInsecureIgnoreHostKey=true")
+		}
+		knownHosts = filepath.Join(home, ".ssh", "known_hosts")
+		if _, serr := os.Stat(knownHosts); serr != nil {
+			return nil, fmt.Errorf("sftp: 需要校验主机密钥：未配置 sshHostKey/sshKnownHosts，且默认 known_hosts（%s）不存在；请配置 sshHostKey/sshKnownHosts，或显式设置 sshInsecureIgnoreHostKey=true（不推荐）", knownHosts)
+		}
 	}
-	cb, err := knownhosts.New(opts.SSHKnownHosts)
+	cb, err := knownhosts.New(knownHosts)
 	if err != nil {
-		return nil, fmt.Errorf("sftp: load known_hosts %s: %w", opts.SSHKnownHosts, err)
+		return nil, fmt.Errorf("sftp: load known_hosts %s: %w", knownHosts, err)
 	}
 	return cb, nil
 }
@@ -172,9 +181,15 @@ func (e *Engine) downloadSFTP(ctx context.Context, ts *taskState, opts Options) 
 		return err
 	}
 	defer fh.Close()
+	// 只有本任务之前确实下过数据（Downloaded>0）才复用 .part；新任务不继承同名残留 .part。
 	var offset int64
-	if sfi, ferr := fh.Stat(); ferr == nil {
-		offset = sfi.Size()
+	if ts.task.Downloaded > 0 {
+		if sfi, ferr := fh.Stat(); ferr == nil {
+			offset = sfi.Size()
+		}
+	}
+	if offset == 0 {
+		_ = fh.Truncate(0)
 	}
 	if size >= 0 && offset > size {
 		offset = 0

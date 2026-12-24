@@ -274,7 +274,8 @@ func TestResolverCommandAndSecurity(t *testing.T) {
 		}
 		// 超时测试：TimeoutMs=500ms，脚本死循环
 		slowJS := filepath.Join(dir, "slow.js")
-		_ = os.WriteFile(slowJS, []byte(`setTimeout(() => { console.log("[]"); }, 10000);`), 0o644)
+		// goja 沙箱没有 setTimeout：用死循环验证超时中断（默认 jsRuntime=goja）
+		_ = os.WriteFile(slowJS, []byte(`while (true) {}`), 0o644)
 		start := time.Now()
 		_, err := eng.AddResolved(ctx, srv.URL, Options{Resolver: "js", ResolverScript: slowJS, TimeoutMs: 500})
 		if err == nil {

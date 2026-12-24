@@ -81,6 +81,15 @@ func (e *Engine) downloadED2K(ctx context.Context, ts *taskState, opts Options) 
 	// 不能含路径分隔符 / ..（否则可能写出 dir 之外）。
 	if rawName := ed2kRawLinkName(rawURL); rawName == "" || sanitizeName(rawName) != rawName {
 		return fmt.Errorf("unsafe ed2k file name %q (must be a plain file name)", rawName)
+	} else {
+		// 落盘目标不能是符号链接 / 路径中含符号链接目录（ED2K 库按链接名直接写入 dir）
+		target := filepath.Join(dir, rawName)
+		if err := checkNoSymlink(target, target+".part"); err != nil {
+			return err
+		}
+		if err := checkNoSymlinkChain(dir, filepath.Join(target, "x")); err != nil {
+			return err
+		}
 	}
 	tmpDir, terr := os.MkdirTemp("", "tts-kernel-ed2k-*")
 	if terr != nil {

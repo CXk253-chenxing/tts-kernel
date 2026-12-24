@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +50,7 @@ var (
 
 	// 内置 scheme 不允许被扩展占用（防止劫持 http/ftp/magnet 等）
 	reservedSchemes = map[string]bool{
-		"http": true, "https": true, "ftp": true, "ftps": true, "sftp": true,
+		"http": true, "https": true, "ftp": true, "ftps": true, "ftpes": true, "sftp": true,
 		"file": true, "data": true, "javascript": true, "mailto": true,
 		"magnet": true, "ed2k": true, "ws": true, "wss": true,
 	}
@@ -249,7 +250,15 @@ func ClearExtensions() {
 //
 // 清单里的每个扩展都会被校验并注册；返回成功注册的扩展数。
 func LoadExtensionManifest(path string) (int, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, fmt.Errorf("读取扩展清单失败：%w", err)
+	}
+	defer f.Close()
+	if st, serr := f.Stat(); serr == nil && st.Size() > 4<<20 {
+		return 0, errors.New("扩展清单过大（上限 4MB）")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
 	if err != nil {
 		return 0, fmt.Errorf("读取扩展清单失败：%w", err)
 	}
@@ -345,6 +354,9 @@ func ResolveWithExtension(ctx context.Context, ext Extension, rawURL string, opt
 	if ext.TimeoutMs > 0 && time.Duration(ext.TimeoutMs)*time.Millisecond < timeout {
 		timeout = time.Duration(ext.TimeoutMs) * time.Millisecond
 	}
+	if strings.HasPrefix(rawURL, "-") {
+		return nil, fmt.Errorf("非法 URL：不能以 - 开头（防止选项注入）")
+	}
 	args := make([]string, 0, len(ext.Args)+1)
 	args = append(args, ext.Args...)
 	args = append(args, rawURL)
@@ -359,9 +371,31 @@ func ResolveWithExtension(ctx context.Context, ext Extension, rawURL string, opt
 	return items, nil
 }
 
+// hookSem 限制扩展钩子的并发数（防止大量任务终态同时触发钩子打爆进程）。
+var hookSem = make(chan struct{}, 4)
+
+// safeExtensionEnv 构造给扩展子进程的环境变量：不继承宿主完整环境（避免泄露凭据），
+// 只保留 PATH/HOME/TMPDIR/LANG/LC_ALL 等运行必需项与 TTS_* 标记。
+func safeExtensionEnv(extra ...string) []string {
+	keep := []string{"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ", "SystemRoot", "ComSpec", "PATHEXT"}
+	env := make([]string, 0, len(keep)+len(extra))
+	for _, k := range keep {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return append(env, extra...)
+}
+
 // runExtensionHook 以外部命令执行扩展钩子：参数末尾追加事件名，stdin 传 JSON 任务快照。
 // 禁止 shell 拼接；stdin/stdout/stderr 都有上限；失败只返回错误（由调用方记日志）。
 func runExtensionHook(ctx context.Context, ext Extension, event string, payload []byte) error {
+	select {
+	case hookSem <- struct{}{}:
+		defer func() { <-hookSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	timeout := time.Duration(ext.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -375,7 +409,7 @@ func runExtensionHook(ctx context.Context, ext Extension, event string, payload 
 	args = append(args, ext.Args...)
 	args = append(args, event)
 	cmd := exec.CommandContext(cctx, ext.Command, args...)
-	cmd.Env = append(os.Environ(), "TTS_EVENT="+event, "TTS_EXTENSION="+ext.Name)
+	cmd.Env = safeExtensionEnv("TTS_EVENT="+event, "TTS_EXTENSION="+ext.Name)
 	cmd.Stdin = bytes.NewReader(payload)
 	var stdout limitedBuffer
 	stdout.max = 4096

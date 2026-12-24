@@ -68,6 +68,12 @@ console.log(JSON.stringify({ url: 'https://example.com/x.bin', name: 'x.bin' }))
 		t.Fatalf("错误文本应以 NEED_NODE: 开头: %v", err)
 	}
 
+	// 3.5) 默认（不传 jsRuntime）= 仅 goja 沙箱：脚本不能自己触发回退到完整 node
+	_, err = eng.ResolveOnly(ctx, "https://example.com/x", Options{Resolver: "js", ResolverScript: nodeAPI})
+	if err == nil || !errors.Is(err, ErrNeedNode) {
+		t.Fatalf("默认 jsRuntime 应为仅 goja 沙箱（不得自动回退 node），got %v", err)
+	}
+
 	// 4) auto 模式：node 不可用（nodePath 指向不存在）→ NEED_NODE；node 可用时回退成功
 	_, err = eng.ResolveOnly(ctx, "https://example.com/x", Options{Resolver: "js", ResolverScript: nodeAPI, JSRuntime: "auto", NodePath: "/nonexistent/node"})
 	if err == nil || !errors.Is(err, ErrNeedNode) {
