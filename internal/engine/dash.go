@@ -515,9 +515,12 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 			}
 			name = base + ".mp4"
 		}
+		dir = applyCategoryToDir(dir, opts, name)
 		ts.mu.Lock()
 		ts.task.Name = name
+		ts.task.Dir = dir
 		ts.mu.Unlock()
+		_ = os.MkdirAll(dir, 0o755)
 		name = e.reserveName(ts)
 		finalPath := filepath.Join(dir, name)
 		partPath := finalPath + ".part"
@@ -562,8 +565,11 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 		baseNoExt = "video"
 	}
 	// 避免覆盖同名文件：为 mp4 预留名字
+	dir = applyCategoryToDir(dir, opts, baseNoExt+".mp4")
+	_ = os.MkdirAll(dir, 0o755)
 	ts.mu.Lock()
 	ts.task.Name = baseNoExt + ".mp4"
+	ts.task.Dir = dir
 	ts.mu.Unlock()
 	reservedMp4 := e.reserveName(ts)
 	if strings.HasSuffix(reservedMp4, ".mp4") {
@@ -598,44 +604,59 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	ts.done = totalBytes
 	ts.mu.Unlock()
 
-	// 优先 ffmpeg 合成（输出到临时文件，成功后再原子改名；禁止读 stdin、限制协议）
-	if ffmpeg, lerr := exec.LookPath("ffmpeg"); lerr == nil {
+	// 合并两轨：默认先用内置纯 Go MP4 muxer（零外部依赖），失败再回退外部 ffmpeg；
+	// muxMode: auto(默认) | purego(仅纯 Go，失败报错) | ffmpeg(仅外部 ffmpeg) | none(不合并，保留分离轨)
+	mode := strings.ToLower(strings.TrimSpace(opts.MuxMode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode != "none" {
 		intro := filepath.Join(dir, baseNoExt+".mp4")
-		introTmp := filepath.Join(dir, baseNoExt+".ffmpeg.tmp")
+		introTmp := filepath.Join(dir, baseNoExt+".mux.tmp")
 		if err := checkNoSymlink(intro, introTmp); err != nil {
 			return err
 		}
-		cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-			"-protocol_whitelist", "file,pipe", "-i", vPath, "-i", aPath, "-c", "copy", "-movflags", "+faststart", introTmp)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		ffErr := cmd.Run()
-		if ffErr == nil {
-			ffErr = os.Rename(introTmp, intro)
-		} else {
+		var mergeErr error
+		if mode == "auto" || mode == "purego" {
 			_ = os.Remove(introTmp)
-		}
-		if ffErr == nil {
-			if st, serr := os.Stat(intro); serr == nil {
-				ts.mu.Lock()
-				ts.task.Name = baseNoExt + ".mp4"
-				ts.task.Total = st.Size()
-				ts.done = st.Size()
-				ts.task.Files = nil
-				ts.mu.Unlock()
-				if raw := opts.Checksum; raw != "" {
-					if spec, perr := parseChecksum(raw); perr == nil {
-						if verr := verifyChecksum(intro, spec); verr != nil {
-							return verr
-						}
-						ok := true
-						ts.mu.Lock()
-						ts.task.Verified = &ok
-						ts.mu.Unlock()
-					}
+			if err := MuxDASHPureGo(ctx, vPath, aPath, introTmp); err == nil {
+				if err := os.Rename(introTmp, intro); err == nil {
+					return finishMuxedDASH(ts, opts, intro, baseNoExt)
 				}
-				return nil
+			} else {
+				mergeErr = err
+				_ = os.Remove(introTmp)
+				if mode == "purego" {
+					return fmt.Errorf("内置纯 Go 合并失败: %w", err)
+				}
 			}
+		}
+		if mode == "auto" || mode == "ffmpeg" {
+			if ffmpeg, lerr := exec.LookPath("ffmpeg"); lerr == nil {
+				_ = os.Remove(introTmp)
+				// 禁止读 stdin、限制协议（只读本地输入文件）
+				cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+					"-protocol_whitelist", "file,pipe", "-i", vPath, "-i", aPath, "-c", "copy", "-movflags", "+faststart", introTmp)
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				ffErr := cmd.Run()
+				if ffErr == nil {
+					ffErr = os.Rename(introTmp, intro)
+				} else {
+					_ = os.Remove(introTmp)
+					mergeErr = fmt.Errorf("ffmpeg: %w (%s)", ffErr, strings.TrimSpace(stderr.String()))
+				}
+				if ffErr == nil {
+					return finishMuxedDASH(ts, opts, intro, baseNoExt)
+				}
+			} else if mode == "ffmpeg" {
+				return fmt.Errorf("muxMode=ffmpeg 但未找到 ffmpeg；可改用 muxMode=auto 使用内置纯 Go 合并")
+			}
+		}
+		if mergeErr != nil {
+			ts.mu.Lock()
+			ts.task.PostStatus = "音视频合并回退为分离轨: " + mergeErr.Error()
+			ts.mu.Unlock()
 		}
 	}
 
@@ -660,6 +681,32 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	ts.task.Name = baseNoExt + ".video.mp4"
 	ts.task.Files = []string{vFinal, aFinal}
 	ts.mu.Unlock()
+	return nil
+}
+
+// finishMuxedDASH 记录合并后的单文件信息并做可选校验。
+func finishMuxedDASH(ts *taskState, opts Options, intro, baseNoExt string) error {
+	st, serr := os.Stat(intro)
+	if serr != nil {
+		return serr
+	}
+	ts.mu.Lock()
+	ts.task.Name = baseNoExt + ".mp4"
+	ts.task.Total = st.Size()
+	ts.done = st.Size()
+	ts.task.Files = nil
+	ts.mu.Unlock()
+	if raw := opts.Checksum; raw != "" {
+		if spec, perr := parseChecksum(raw); perr == nil {
+			if verr := verifyChecksum(intro, spec); verr != nil {
+				return verr
+			}
+			ok := true
+			ts.mu.Lock()
+			ts.task.Verified = &ok
+			ts.mu.Unlock()
+		}
+	}
 	return nil
 }
 

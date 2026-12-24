@@ -344,9 +344,30 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 		ts.task.Downloaded = 0
 		ts.done = 0
 	}
+	// 下载成功后先跑后处理（自动解压/脚本/Webhook），再关闭 doneCh 并广播终态：
+	// 这样 e.Wait 返回或插件收到 state=completed 时，解压/后处理结果已经落盘可见，没有「已完成但文件还在解压」竞态。
+	if err == nil && ts.task.Status == StatusCompleted {
+		taskSnap := ts.task
+		if taskSnap.Options.AutoExtract || taskSnap.Options.PostScript != "" || len(taskSnap.Options.Webhooks) > 0 {
+			ts.mu.Unlock()
+			ctxPost, cancelPost := context.WithTimeout(context.Background(), 30*time.Minute)
+			extraDir, postSummary, postErr := RunPostProcess(ctxPost, taskSnap)
+			cancelPost()
+			ts.mu.Lock()
+			ts.task.ExtractedDir = extraDir
+			ts.task.PostStatus = postSummary
+			if postErr != nil {
+				ts.task.Status = StatusFailed
+				ts.task.Error = "后处理失败: " + postErr.Error()
+			}
+			status = ts.task.Status
+			errText = ts.task.Error
+		}
+	}
 	ts.started = false
 	close(doneCh)
 	ts.mu.Unlock()
+
 	e.saveState(ts)
 	e.emitEvent(Event{Type: "state", ID: id, Status: status, Error: errText})
 	go e.schedule()
@@ -673,6 +694,8 @@ func (e *Engine) RemoveResult(id string) error {
 	e.mu.Lock()
 	delete(e.tasks, id)
 	e.mu.Unlock()
+	// 清理 BT 运行时统计；若还在后台做种，一并停止做种并关闭 torrent client
+	e.CleanupBTTask(id)
 	_ = os.Remove(e.taskFile(id))
 	e.nameMu.Lock()
 	for target, owner := range e.reserved {

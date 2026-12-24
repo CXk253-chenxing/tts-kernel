@@ -57,7 +57,7 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 	cfg.DataDir = dir
 	cfg.NoDHT = false
 	cfg.DisableTrackers = false
-	cfg.NoUpload = !opts.BTSeed
+	cfg.NoUpload = !(opts.BTSeed || opts.AutoSeed || opts.SeedOnly)
 	// 限速：优先任务级；否则用引擎级共享 BT limiter（全局 --global-rate / serve limit）
 	if opts.SpeedLimit > 0 {
 		burst := opts.SpeedLimit / 4
@@ -81,6 +81,7 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 	var closeOnce sync.Once
 	closeClient := func() { closeOnce.Do(func() { go client.Close() }) }
 	closed := make(chan struct{})
+	var keepClient bool // 后台做种接管 client 所有权时置 true，跳过 defer 关闭
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -90,8 +91,12 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 	}()
 	defer func() {
 		close(closed)
-		closeClient()
+		if !keepClient {
+			closeClient()
+		}
 	}()
+
+	rt := registerBTTask(ts.task.ID, opts)
 
 	proto := DetectProtocol(rawURL)
 	var t *torrent.Torrent
@@ -125,6 +130,22 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 		return fmt.Errorf("downloadTorrent called for protocol %q", proto)
 	}
 
+	// 自定义 tracker 在等 metadata 之前就加入（magnet 也能靠 tracker 找 peer）。
+	customTrackers := make([]string, 0, len(opts.Trackers))
+	for _, tr := range opts.Trackers {
+		if tr = strings.TrimSpace(tr); validTrackerURL(tr) {
+			customTrackers = append(customTrackers, tr)
+		}
+	}
+	customTrackers = dedupeStrings(customTrackers)
+	if len(customTrackers) > 0 {
+		announce := make([][]string, 0, len(customTrackers))
+		for _, tr := range customTrackers {
+			announce = append(announce, []string{tr})
+		}
+		t.AddTrackers(announce)
+	}
+
 	// 手动 peer 必须在等 metadata 之前加入：magnet 没有 peer 就永远拿不到 metadata（GotInfo 卡住）。
 	if peers := parseBTPeers(opts.BTPeers); len(peers) > 0 {
 		t.AddPeers(peers)
@@ -134,12 +155,48 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	rt.bindTorrent(t, customTrackers)
+	// 订阅 tracker 后台并发拉取（单订阅最多 10s，总计 15s），失败只忽略、不阻塞下载。
+	if len(opts.TrackerSubscriptions) > 0 {
+		go func() {
+			subCtx, subCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer subCancel()
+			subs := fetchSubscriptionsConcurrently(subCtx, opts.TrackerSubscriptions, e.clientFor(opts), 10*time.Second, 15*time.Second)
+			if len(subs) == 0 {
+				return
+			}
+			announce := make([][]string, 0, len(subs))
+			for _, tr := range subs {
+				announce = append(announce, []string{tr})
+			}
+			t.AddTrackers(announce)
+			rt.mu.Lock()
+			rt.trackers = dedupeStrings(append(append([]string(nil), customTrackers...), subs...))
+			rt.mu.Unlock()
+		}()
+	}
 	if name == "" {
 		name = t.Name()
 	}
 	name = sanitizeName(name)
 	if name == "" {
 		name = "download.bin"
+	}
+
+	if opts.SeedOnly {
+		// 校验已有本地文件后直接做种（不重新下载）。
+		_ = t.VerifyDataContext(ctx)
+		total := t.Length()
+		ts.mu.Lock()
+		ts.task.Total = total
+		ts.task.Name = name
+		ts.mu.Unlock()
+		if opts.AutoSeed {
+			keepClient = true
+			e.startBackgroundSeed(ts.task.ID, t, opts, closeClient)
+			return nil
+		}
+		return e.seedTorrent(ctx, ts, t, opts, total)
 	}
 
 	// 选择性下载：只下指定下标的文件；没指定就下全部
@@ -211,7 +268,13 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 			}
 			ts.mu.Unlock()
 			if total > 0 && done >= total {
-				if !opts.BTSeed {
+				if opts.AutoSeed {
+					// 下载任务正常结束，不阻塞在做种里；torrent/client 所有权交给后台做种 goroutine。
+					keepClient = true
+					e.startBackgroundSeed(ts.task.ID, t, opts, closeClient)
+					return nil
+				}
+				if !opts.BTSeed && !opts.SeedOnly {
 					return nil
 				}
 				return e.seedTorrent(ctx, ts, t, opts, total)

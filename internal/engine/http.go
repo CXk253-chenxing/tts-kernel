@@ -1297,6 +1297,27 @@ func (e *Engine) startProgressTicker(ts *taskState) func() {
 
 // finalizeFile 校验（可选）→ fsync → 关闭 → 原子改名。
 func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath, finalPath string) error {
+	// 自动分类目录（Category / AutoClassify）：在校验与改名前把目标文件归到分类子目录
+	if opts.Category != "" || opts.AutoClassify {
+		dir := applyCategoryToDir(filepath.Dir(finalPath), opts, filepath.Base(finalPath))
+		if dir != filepath.Dir(finalPath) {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			newPart := filepath.Join(dir, filepath.Base(partPath))
+			newFinal := filepath.Join(dir, filepath.Base(finalPath))
+			if err := checkNoSymlink(newPart, newFinal); err != nil {
+				return err
+			}
+			if err := os.Rename(partPath, newPart); err != nil {
+				return err
+			}
+			partPath, finalPath = newPart, newFinal
+			ts.mu.Lock()
+			ts.task.Dir = dir
+			ts.mu.Unlock()
+		}
+	}
 	rawChecksum := strings.TrimSpace(opts.Checksum)
 	if rawChecksum == "" && opts.SHA256 != "" {
 		rawChecksum = "sha256:" + opts.SHA256

@@ -22,13 +22,30 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 
 | op | 参数 | 回执 |
 | --- | --- | --- |
-| `add` | `url` 或 `urls[]`（≤50），可选 `options`（`engine.Options`：`dir`/`name`/`connections`/`speedLimit`/`sha256`/`checksum`/`mirrors`/`headers`/`proxy`/`btFiles`…） | `{"ev":"added","id":"dl_…","ids":[…]} ` |
+| `add` | `url` 或 `urls[]`（≤50），可选 `options`（`engine.Options`：`dir`/`name`/`connections`/`speedLimit`/`sha256`/`checksum`/`mirrors`/`headers`/`proxy`/`btFiles`… 及 0.6.0 新增见下） | `{"ev":"added","id":"dl_…","ids":[…]} ` |
 | `list` | — | `{"ev":"list","tasks":[…]}` |
 | `pause` / `resume` / `cancel` / `retry` | `id` | `{"ev":"ok","op":…,"id":…}` |
 | `limit` | `rate`（字节/秒，0=不限） | `{"ev":"ok","op":"limit","rate":…}` |
+| `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors"}]}`（只解析不下载） |
+| `btstats` | 可选 `id`、`detail`（true 附 peer/分片明细） | `{"ev":"btstats","stats":[BTTaskInfo…]}`（不给 id 返回全部 BT 任务摘要） |
 | `shutdown` | — | `{"ev":"ok","op":"shutdown"}` 后退出 |
 
 事件：`progress`（`id,total,done,speed`）、`state`（`id,status,error,elapsedMs`）、`error`（`message`）。
+
+### 0.6.0 新增 options 字段
+
+| 分组 | 字段 | 说明 |
+| --- | --- | --- |
+| 解析器 | `resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）、`resolverPath`、`resolverScript`、`resolverCommand`、`resolverArgs[]`、`playlist`、`netdisk` | 视频页/播放列表/网盘解析；解析结果仍交给内核下载。`auto` 只对已知分享域名或 `playlist`/`netdisk=true` 才调 yt-dlp，未安装则静默回退直连 |
+| 递归 / FTP 目录树 | `recursive`、`maxDepth`（默认 2，上限 5）、`maxFiles`（默认 200，上限 1000）、`includePattern`、`excludePattern`、`relDir`、`ftpsInsecure` | HTTP 页面递归（仅同 host）、FTP/FTPS/FTPES 目录树；`ftps://`、`ftpes://` 均为显式 AUTH TLS + PROT P |
+| GitHub 镜像 | `githubMirror`、`githubMirrorAuto` | 为 github.com 下载链接生成镜像前缀候选并入 `mirrors` |
+| BT 管理 | `trackers[]`、`trackerSubscriptions[]`、`autoSeed`、`seedOnly`、`seedName` | 自定义/订阅 tracker（文本/JSON/bencode）；`autoSeed=true` 下载完成后转后台做种，任务本身正常 completed，`task.seeding`/`task.seedingDone` 反映做种状态 |
+| 后处理 | `autoExtract`、`extractDir`、`extractDelete`、`category`、`autoClassify`、`postScript`、`webhooks[]` | 解压 zip/7z/rar/tar*（防 Zip Slip/符号链接/超限）；分类目录；脚本（文件路径作 argv[1] + `TTS_*` 环境变量，不经 shell）；完成后 POST JSON |
+| DASH 合并 | `muxMode`（`auto`/`purego`/`ffmpeg`/`none`） | `auto` 默认用内置纯 Go MP4 muxer（mp4ff），失败才回退外部 ffmpeg；`none` 保留分离轨 |
+
+任务新增字段：`files[]`、`extractedDir`、`postStatus`、`seeding`、`seedingDone`。BT 统计结构 `BTTaskInfo` 含 `trackers`、`peerCount`、`connectedPeers`、`uploadingPeers`、`downloadingPeers`、`pieceCount`、`completedPieces`、`partialPieces`、`pieceStates`、`downloaded`、`uploaded`、`ratio`、`seeding`，`detail=true` 时附 `piecesDetail[]`、`peersDetail[]`。
+
+`resolve` 解析器输出 JSON 约定（stdout）：`{"url":"…","name":"…","headers":{},"mirrors":[]}`、`{"title":"…","entries":[…]}` 或数组 `[{...}]`；`yt-dlp` 用 `--dump-json` 多行 JSON。仅允许 `http/https/ftp/ftps/sftp` 结果进入任务。
 
 ## 本地文件
 

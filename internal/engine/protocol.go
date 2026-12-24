@@ -38,8 +38,8 @@ type ProtocolStatus struct {
 var protocolCatalog = []ProtocolStatus{
 	{ProtocolHTTP, true, "HTTP/1.1 + HTTP/2（分片、续传、限速、校验）"},
 	{ProtocolHTTPS, true, "同 HTTP"},
-	{ProtocolFTP, true, "FTP（单连接 + REST 续传）"},
-	{ProtocolFTPS, true, "FTP over explicit TLS"},
+	{ProtocolFTP, true, "FTP（单连接 + REST 续传，支持目录树/递归）"},
+	{ProtocolFTPS, true, "FTPES / FTP over explicit TLS（AUTH TLS + PROT P 控制与数据加密）"},
 	{ProtocolSFTP, true, "SFTP（ssh 密码或 ?key= 私钥）"},
 	{ProtocolMetalink, true, "Metalink 4（.meta4：镜像 + 校验）"},
 	{ProtocolHLS, true, "HLS VOD（m3u8，AES-128，分片并发+拼接）"},
@@ -93,7 +93,8 @@ func DetectProtocol(raw string) Protocol {
 			return proto
 		case "ftp":
 			return ProtocolFTP
-		case "ftps":
+		case "ftps", "ftpes":
+			// FTPES = FTP over explicit TLS（AUTH TLS），统一按显式 FTPS 处理
 			return ProtocolFTPS
 		case "sftp":
 			return ProtocolSFTP

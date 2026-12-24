@@ -12,9 +12,15 @@
 
 ## Features
 
-- **Protocols**: HTTP/HTTPS (auto-picks HTTP/1.1 or HTTP/2 by a small-sample speed test), FTP/FTPS, SFTP,
-  Metalink (`.meta4`), HLS (VOD + live, AES-128), DASH (SegmentTemplate/List/Base, `$Time$`, A/V tracks merged with ffmpeg),
-  BitTorrent (`.torrent` / magnet, selective files, seeding), ED2K (server.met + KAD).
+- **Protocols**: HTTP/HTTPS (auto-picks HTTP/1.1 or HTTP/2 by a small-sample speed test), FTP/FTPS/FTPES
+  (directory trees, recursive), SFTP, Metalink (`.meta4`), HLS (VOD + live, AES-128),
+  DASH (SegmentTemplate/List/Base, `$Time$`, A/V merged by a built-in pure-Go MP4 muxer with ffmpeg fallback),
+  BitTorrent (`.torrent` / magnet, selective files, seeding, tracker subscriptions, peer/piece stats), ED2K (server.met + KAD).
+- **Resolver (0.6.0)**: `resolver: auto|ytdlp|js|command|none` with `resolverScript` / `resolverCommand` / `resolverPath`;
+  parses video pages, playlists (`playlist`) and netdisk shares (`netdisk`), then hands the resolved URLs to the normal downloader;
+  `tts-kernel resolve <url>` and the NDJSON `resolve` op return results without downloading.
+- **Post-processing (0.6.0)**: `autoExtract` (zip/7z/rar/tar*, Zip-Slip/symlink/size guarded), `extractDir`/`extractDelete`,
+  `category`/`autoClassify`, `postScript` (argv + `TTS_*` env, no shell), `webhooks`; GitHub mirrors via `githubMirror`/`githubMirrorAuto`.
 - **Segmented concurrency**: 16 connections by default (1–64), host limit 32, work stealing.
 - **Resume**: per-segment state, optional per-segment SHA-256 verification (`verifyResume`).
 - **Mirrors**: latency-sorted mirrors with failover and `autoMirror` prefixes; Metalink fallback.
@@ -29,7 +35,7 @@
 - **aria2 JSON-RPC compatibility (`rpc`)**: a separate subcommand exposing HTTP `/jsonrpc` (default `127.0.0.1:6800`),
   implementing common aria2 methods (addUri/addTorrent/addMetalink/tellStatus/tellActive/tellWaiting/tellStopped/
   pause/unpause/remove/getGlobalStat/changeGlobalOption/system.multicall, etc.); `serve` never starts this HTTP layer.
-- **CLI**: `fetch | serve | rpc | detect | protocols | version`.
+- **CLI**: `fetch | serve | rpc | detect | resolve | protocols | version`.
 
 ## Build and run
 

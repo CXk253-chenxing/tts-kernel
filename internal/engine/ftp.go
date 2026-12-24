@@ -17,6 +17,12 @@ import (
 )
 
 func dialFTP(ctx context.Context, u *url.URL) (*ftp.ServerConn, error) {
+	return dialFTPWithTLS(ctx, u, false)
+}
+
+// dialFTPWithTLS 建立 FTP / FTPS（含 FTPES，显式 AUTH TLS + PROT P）连接。
+// insecureSkipVerify 仅在用户显式开启 ftpsInsecure（自签证书场景）时跳过证书链校验。
+func dialFTPWithTLS(ctx context.Context, u *url.URL, insecureSkipVerify bool) (*ftp.ServerConn, error) {
 	addr := u.Host
 	if u.Port() == "" {
 		addr += ":21"
@@ -30,8 +36,12 @@ func dialFTP(ctx context.Context, u *url.URL) (*ftp.ServerConn, error) {
 		}
 	}
 	opts := []ftp.DialOption{ftp.DialWithTimeout(20 * time.Second), ftp.DialWithContext(ctx)}
-	if strings.EqualFold(u.Scheme, "ftps") {
-		opts = append(opts, ftp.DialWithExplicitTLS(&tls.Config{ServerName: u.Hostname()}))
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "ftps" || scheme == "ftpes" {
+		if u.Port() == "" {
+			addr = u.Hostname() + ":21"
+		}
+		opts = append(opts, ftp.DialWithExplicitTLS(&tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: insecureSkipVerify}))
 	}
 	conn, err := ftp.Dial(addr, opts...)
 	if err != nil {
@@ -85,18 +95,33 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	conn, err := dialFTP(ctx, u)
+	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Quit() }()
+
+	// 目录树/递归展开时子任务带 RelDir：安全落到 Dir 的子目录（绝不逃逸 Dir）
+	if opts.RelDir != "" {
+		sub, serr := SafeSubDir(dir, opts.RelDir)
+		if serr != nil {
+			return serr
+		}
+		if mkerr := os.MkdirAll(sub, 0o755); mkerr != nil {
+			return mkerr
+		}
+		dir = sub
+		ts.mu.Lock()
+		ts.task.Dir = dir
+		ts.mu.Unlock()
+	}
 
 	remotePath := u.Path
 	if remotePath == "" || remotePath == "/" {
 		return fmt.Errorf("ftp url has no path")
 	}
 	if name == "" {
-		name = sanitizeName(path.Base(remotePath))
+		name = sanitizeName(path.Base(strings.TrimRight(remotePath, "/")))
 		if name == "" {
 			name = "download.bin"
 		}

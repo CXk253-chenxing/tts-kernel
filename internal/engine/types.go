@@ -51,6 +51,45 @@ type Options struct {
 	SSHKnownHosts            string            `json:"sshKnownHosts,omitempty"`            // known_hosts 路径（默认 ~/.ssh/known_hosts）
 	SSHInsecureIgnoreHostKey bool              `json:"sshInsecureIgnoreHostKey,omitempty"` // 显式关闭 SFTP 主机密钥校验（不推荐，仅测试）
 
+	// Resolver：视频页 / 播放列表 / 网盘分享解析（解析后仍交给现有内核下载）
+	Resolver        string   `json:"resolver,omitempty"`        // auto（默认，仅非直链）| ytdlp | js | command | none
+	ResolverPath    string   `json:"resolverPath,omitempty"`    // yt-dlp 可执行文件路径
+	ResolverScript  string   `json:"resolverScript,omitempty"`  // JS 解析脚本路径（Node 执行）
+	ResolverCommand string   `json:"resolverCommand,omitempty"` // 自定义解析命令（输出 JSON）
+	ResolverArgs    []string `json:"resolverArgs,omitempty"`    // 传给 resolver 的额外参数
+	Playlist        bool     `json:"playlist,omitempty"`        // 播放列表：true 解析整个列表，false 单条
+	Netdisk         bool     `json:"netdisk,omitempty"`         // 显式标记为网盘分享解析
+
+	// FTP 目录树 / FTPES / 递归下载
+	Recursive      bool   `json:"recursive,omitempty"`      // 递归下载（HTTP 页面链接 / FTP 目录）
+	MaxDepth       int    `json:"maxDepth,omitempty"`       // 最大递归深度（默认 2，上限 5）
+	MaxFiles       int    `json:"maxFiles,omitempty"`       // 单次递归/目录树最多文件数（默认 200）
+	IncludePattern string `json:"includePattern,omitempty"` // 文件名包含过滤（支持 * 通配符）
+	ExcludePattern string `json:"excludePattern,omitempty"` // 文件名排除过滤
+	RelDir         string `json:"relDir,omitempty"`         // 相对 Dir 的子目录（内部生成，自动校验防逃逸）
+	FTPSInsecure   bool   `json:"ftpsInsecure,omitempty"`   // FTPS/FTPES 自签证书时跳过证书校验
+
+	// BT 管理增强
+	Trackers             []string `json:"trackers,omitempty"`             // 自定义 tracker URL
+	TrackerSubscriptions []string `json:"trackerSubscriptions,omitempty"` // tracker 订阅 URL（文本/JSON/bencoded 列表）
+	AutoSeed             bool     `json:"autoSeed,omitempty"`             // 下载完成后自动转为后台做种任务
+	SeedOnly             bool     `json:"seedOnly,omitempty"`             // 校验已有本地文件后直接做种
+	SeedName             string   `json:"seedName,omitempty"`             // 后台做种任务名称
+
+	// 自动解压 / 分类 / 下载后脚本 / Webhook / GitHub 镜像
+	AutoExtract      bool     `json:"autoExtract,omitempty"`      // 下完自动解压 zip/7z/rar/tar(.gz)/tgz
+	ExtractDir       string   `json:"extractDir,omitempty"`       // 解压子目录（相对 Dir；空则按文件名建目录）
+	ExtractDelete    bool     `json:"extractDelete,omitempty"`    // 解压成功后删除压缩包
+	Category         string   `json:"category,omitempty"`         // 指定分类目录名
+	AutoClassify     bool     `json:"autoClassify,omitempty"`     // 按扩展名自动归类（Images/Videos/Music/Archives/Documents/Software/Other）
+	PostScript       string   `json:"postScript,omitempty"`       // 下载后脚本路径或命令（参数走环境变量，不经 shell 拼接文件名）
+	Webhooks         []string `json:"webhooks,omitempty"`         // 下载完成/解压后 POST JSON 回调地址
+	GithubMirror     string   `json:"githubMirror,omitempty"`     // GitHub 文件加速前缀（如 https://gh-proxy.com/，拼在 github.com 原 URL 前）
+	GithubMirrorAuto bool     `json:"githubMirrorAuto,omitempty"` // github.com 下载自动附带内置镜像候选
+
+	// DASH A/V 合并方式
+	MuxMode string `json:"muxMode,omitempty"` // auto（默认：内置纯 Go muxer → ffmpeg）| purego | ffmpeg | none
+
 	originHost string // 内部：任务主 URL 的 host（用于跨域时过滤敏感请求头，不序列化）
 }
 
@@ -98,6 +137,48 @@ type Task struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	StartedAt     *time.Time `json:"startedAt,omitempty"`
 	CompletedAt   *time.Time `json:"completedAt,omitempty"`
+	ExtractedDir  string     `json:"extractedDir,omitempty"` // 自动解压产物目录
+	PostStatus    string     `json:"postStatus,omitempty"`   // 后处理（解压/脚本/webhook）结果摘要
+	Seeding       bool       `json:"seeding,omitempty"`      // 是否处于后台做种阶段
+	SeedingDone   *bool      `json:"seedingDone,omitempty"`  // 后台做种是否已结束
+}
+
+// BTTaskInfo 是 BT 任务的实时统计摘要（随任务列表/详情暴露）。
+type BTTaskInfo struct {
+	ID               string        `json:"id,omitempty"`
+	Trackers         []string      `json:"trackers,omitempty"`
+	PeerCount        int           `json:"peerCount"`      // 已发现的 peer 数
+	ConnectedPeers   int           `json:"connectedPeers"` // 当前连接的 peer 数
+	UploadingPeers   int           `json:"uploadingPeers,omitempty"`
+	DownloadingPeers int           `json:"downloadingPeers,omitempty"`
+	PieceCount       int           `json:"pieceCount"`              // 分片总数
+	CompletedPieces  int           `json:"completedPieces"`         // 已完成分片数
+	PartialPieces    int           `json:"partialPieces,omitempty"` // 部分完成分片数
+	PieceStates      string        `json:"pieceStates,omitempty"`   // 紧凑分片状态串（每字符 0-9a-f 表示完成比例/状态，最多 1024 字符）
+	Downloaded       int64         `json:"downloaded"`
+	Uploaded         int64         `json:"uploaded"`
+	Ratio            float64       `json:"ratio"`
+	Seeding          bool          `json:"seeding"`
+	PiecesDetail     []BTPieceInfo `json:"piecesDetail,omitempty"` // 详情接口按需返回
+	PeersDetail      []BTPeerInfo  `json:"peersDetail,omitempty"`  // 详情接口按需返回
+}
+
+// BTPieceInfo 单个分片状态。
+type BTPieceInfo struct {
+	Index     int   `json:"index"`
+	Size      int64 `json:"size"`
+	Completed int64 `json:"completed"`
+	Done      bool  `json:"done"`
+	Priority  int   `json:"priority"`
+}
+
+// BTPeerInfo 单个 peer 信息。
+type BTPeerInfo struct {
+	Addr       string `json:"addr"`
+	Client     string `json:"client,omitempty"`
+	Downloaded int64  `json:"downloaded,omitempty"` // 从该 peer 下载的字节
+	Uploaded   int64  `json:"uploaded,omitempty"`   // 向该 peer 上传的字节
+	Connected  bool   `json:"connected"`
 }
 
 // Event 是内核推给外层的结构化事件（NDJSON 一行一条）。

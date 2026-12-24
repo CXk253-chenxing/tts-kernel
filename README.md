@@ -11,6 +11,19 @@
 
 ## v0.6.0 变更
 
+- **Resolver 解析接口（2026-12-24）**：`resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）+ `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`，
+  支持视频页、播放列表（`playlist`）、网盘分享（`netdisk`）解析，解析结果（直链/标题/请求头/镜像）仍交给现有内核下载；
+  `tts-kernel resolve <url>` 与 NDJSON `resolve` op 可只解析不下载；子进程禁 stdin、带超时与输出上限，仅接受 http/https/ftp/ftps/sftp 结果。
+- **内置纯 Go DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），用 `mp4ff` 把分离 fMP4 视频/音频轨重组为单文件；
+  `auto` 先纯 Go、失败回退外部 ffmpeg、再保留分离轨——不再强制依赖外部 ffmpeg。
+- **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；
+  `BTTaskInfo`（tracker/peer/分片/流量/分享率/做种状态）与 NDJSON `btstats` op（`detail=true` 附 peer/分片明细）。
+- **FTP 目录树 / FTPES / 递归下载**：`recursive`、`maxDepth`、`maxFiles`、`includePattern`/`excludePattern`；FTP 目录树保留相对子目录；
+  `ftps://`、`ftpes://` 均为显式 AUTH TLS + PROT P，`ftpsInsecure` 跳过证书校验；HTTP 同 host 页面递归（限 4MB、深度/文件数上限）。
+- **GitHub 镜像**：`githubMirror` 前缀 / `githubMirrorAuto` 内置候选，自动并入 `mirrors` 故障切换。
+- **下载后处理**：`autoExtract`（zip/7z/rar/tar/tar.gz/tgz/tar.bz2/tar.xz/gz，Zip Slip/符号链接/大小上限防护）、`extractDir`/`extractDelete`、
+  `category`/`autoClassify`、`postScript`（文件路径作 argv[1] + `TTS_*` 环境变量，不经 shell）、`webhooks[]`（完成后 POST JSON）；
+  任务新增字段 `extractedDir`/`postStatus`/`seeding`/`seedingDone`。
 - **aria2 JSON-RPC 兼容层（新增 `tts-kernel rpc` 子命令）**：原生 HTTP `/jsonrpc`（默认 `127.0.0.1:6800`），实现 aria2 常用方法
   （`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等），
   兼容 AriaNg 等客户端；**独立进程/独立命令**，`serve`（NDJSON over stdio）绝不启用它，两种协议互不干扰。
@@ -45,7 +58,7 @@
 - **校验**：md5 / sha1 / sha256 / sha512（裸 hex / `algo:hex` / SRI base64）
 - **代理**：手动 `proxy`；`autoProxy` 境外走代理、境内直连；自定义 headers / UA / Cookie
 - **队列 + 优先级 + 批量 add**；`--resume` 启动恢复
-- **CLI**：`fetch | serve | rpc | detect | protocols | version`
+- **CLI**：`fetch | serve | rpc | detect | resolve | protocols | version`
 
 ## 构建 / 运行
 

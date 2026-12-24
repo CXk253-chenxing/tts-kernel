@@ -25,6 +25,7 @@ func usage() {
   tts-kernel serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件；插件使用，不启用 aria2 RPC）
   tts-kernel rpc [选项]              aria2 JSON-RPC 兼容层（HTTP /jsonrpc；与 NDJSON 模式互不干扰，独立进程）
   tts-kernel detect <url>            协议探测（打印 JSON：协议/大小/Range/ETag/文件名）
+  tts-kernel resolve <url> [选项]    只解析（yt-dlp / JS 脚本 / 自定义命令 / FTP 目录树 / 网页递归），打印解析出的直链列表
   tts-kernel protocols               列出协议支持状态
   tts-kernel version
 
@@ -54,7 +55,24 @@ func usage() {
   --mirror-prefix <前缀> 自动镜像前缀（可重复）
   --auto-proxy         境外走代理、境内直连（配合 --proxy/--overseas-host）
   --bt-files <csv>     BT 只下这些文件下标
-  --seed               下完做种；--seed-ratio / --seed-time 控制`)
+  --seed               下完做种；--seed-ratio / --seed-time 控制
+  --tracker <url>      自定义 BT tracker（可重复）
+  --tracker-sub <url>  tracker 订阅地址（文本 / JSON / bencode，可重复）
+  --auto-seed          下载完成后转后台自动做种（任务本身正常完成，不阻塞）
+  --resolver <模式>    auto(默认) | ytdlp | js | command | none
+  --resolver-script <文件>  JS 解析脚本（node 执行，stdout 输出 JSON）
+  --resolver-command <cmd>  自定义解析命令（可执行文件，URL 作为最后参数）
+  --playlist / --netdisk    强制按播放列表 / 网盘链接解析
+  --recursive          递归展开网页链接 / FTP 目录树
+  --max-depth <n>      递归深度（默认 2，上限 5）；--max-files <n> 最多文件数
+  --include / --exclude 文件通配过滤（可重复）
+  --ftps-insecure      FTPS/FTPES 跳过证书校验（自签证书）
+  --github-mirror <前缀> GitHub 下载镜像前缀（可重复）；--github-mirror-auto 自动加公共镜像
+  --mux-mode <模式>    DASH 音视频合并：auto(默认，内置纯 Go 优先) | purego | ffmpeg | none
+  --auto-extract       下载完成后自动解压（zip/7z/rar/tar*）；--extract-dir 指定子目录；--extract-delete 删原包
+  --category <目录>    下载到分类子目录；--auto-classify 按扩展名自动分类（Images/Videos/...）
+  --post-script <脚本> 下载后执行脚本（.sh/.py/可执行文件，传文件路径为 argv[1]）
+  --webhook <url>      完成后 POST JSON 通知（可重复）`)
 }
 
 func main() {
@@ -73,6 +91,8 @@ func main() {
 		os.Exit(cmdRPC(os.Args[2:]))
 	case "detect":
 		os.Exit(cmdDetect(os.Args[2:]))
+	case "resolve":
+		os.Exit(cmdResolve(os.Args[2:]))
 	case "protocols":
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -121,6 +141,37 @@ func cmdFetch(args []string) int {
 	autoProxy := fs.Bool("auto-proxy", false, "overseas hosts via proxy, others direct (needs --proxy)")
 	overseasFlag := mirrorFlag{}
 	fs.Var(&overseasFlag, "overseas-host", "host suffix routed via proxy when --auto-proxy (repeatable)")
+	resolver := fs.String("resolver", "", "resolver mode: auto|ytdlp|js|command|none")
+	resolverPath := fs.String("resolver-path", "", "yt-dlp binary path")
+	resolverScript := fs.String("resolver-script", "", "JS resolver script path (node)")
+	resolverCommand := fs.String("resolver-command", "", "custom resolver executable")
+	playlist := fs.Bool("playlist", false, "treat as playlist")
+	netdisk := fs.Bool("netdisk", false, "treat as netdisk share link")
+	recursive := fs.Bool("recursive", false, "recursive expand (web links / FTP tree)")
+	maxDepth := fs.Int("max-depth", 0, "max recursion depth (default 2)")
+	maxFiles := fs.Int("max-files", 0, "max files when expanding")
+	includeFlag := mirrorFlag{}
+	fs.Var(&includeFlag, "include", "include glob (repeatable)")
+	excludeFlag := mirrorFlag{}
+	fs.Var(&excludeFlag, "exclude", "exclude glob (repeatable)")
+	ftpsInsecure := fs.Bool("ftps-insecure", false, "skip TLS verify for FTPS/FTPES")
+	trackersFlag := mirrorFlag{}
+	fs.Var(&trackersFlag, "tracker", "custom BT tracker URL (repeatable)")
+	trackerSubsFlag := mirrorFlag{}
+	fs.Var(&trackerSubsFlag, "tracker-sub", "BT tracker subscription URL (repeatable)")
+	autoSeed := fs.Bool("auto-seed", false, "seed in background after completion")
+	seedOnly := fs.Bool("seed-only", false, "seed existing files without downloading")
+	autoExtract := fs.Bool("auto-extract", false, "auto extract archives after completion")
+	extractDir := fs.String("extract-dir", "", "extract into subdir (relative)")
+	extractDelete := fs.Bool("extract-delete", false, "delete archive after extraction")
+	category := fs.String("category", "", "download into category subdir")
+	autoClassify := fs.Bool("auto-classify", false, "auto classify by extension")
+	postScript := fs.String("post-script", "", "script to run after download")
+	webhookFlag := mirrorFlag{}
+	fs.Var(&webhookFlag, "webhook", "webhook URL on completion (repeatable)")
+	githubMirror := fs.String("github-mirror", "", "GitHub download mirror prefix")
+	githubMirrorAuto := fs.Bool("github-mirror-auto", false, "add built-in GitHub mirrors")
+	muxMode := fs.String("mux-mode", "", "DASH mux: auto|purego|ffmpeg|none")
 	// 允许 URL 写在选项前（Go flag 遇到首个非选项就停止解析，这里把首个位置参数挪到末尾）
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
@@ -168,6 +219,14 @@ func cmdFetch(args []string) int {
 		AutoProxy: *autoProxy,
 		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime,
 		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2), MaxBandwidth: *maxBW,
+		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
+		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
+		IncludePattern: strings.Join(includeFlag, ","), ExcludePattern: strings.Join(excludeFlag, ","),
+		FTPSInsecure: *ftpsInsecure, Trackers: []string(trackersFlag), TrackerSubscriptions: []string(trackerSubsFlag),
+		AutoSeed: *autoSeed, SeedOnly: *seedOnly,
+		AutoExtract: *autoExtract, ExtractDir: *extractDir, ExtractDelete: *extractDelete,
+		Category: *category, AutoClassify: *autoClassify, PostScript: *postScript, Webhooks: []string(webhookFlag),
+		GithubMirror: *githubMirror, GithubMirrorAuto: *githubMirrorAuto, MuxMode: *muxMode,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "创建任务失败:", err)
@@ -188,6 +247,54 @@ func cmdFetch(args []string) int {
 		fmt.Fprintf(os.Stderr, "\n完成: %s/%s (%s)\n", done.Dir, done.Name, humanBytes(done.Total))
 	}
 	return code
+}
+
+// cmdResolve 只解析 URL（视频页/播放列表/网盘/FTP 目录树/网页递归），打印解析出的直链列表 JSON。
+func cmdResolve(args []string) int {
+	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
+	resolver := fs.String("resolver", "", "resolver mode: auto|ytdlp|js|command|none")
+	resolverPath := fs.String("resolver-path", "", "yt-dlp binary path")
+	resolverScript := fs.String("resolver-script", "", "JS resolver script path (node)")
+	resolverCommand := fs.String("resolver-command", "", "custom resolver executable")
+	playlist := fs.Bool("playlist", false, "treat as playlist")
+	netdisk := fs.Bool("netdisk", false, "treat as netdisk link")
+	recursive := fs.Bool("recursive", false, "recursive expand")
+	maxDepth := fs.Int("max-depth", 0, "max depth")
+	maxFiles := fs.Int("max-files", 0, "max files")
+	includeFlag := mirrorFlag{}
+	fs.Var(&includeFlag, "include", "include glob")
+	excludeFlag := mirrorFlag{}
+	fs.Var(&excludeFlag, "exclude", "exclude glob")
+	timeoutMs := fs.Int64("timeout", 120000, "resolve timeout in ms")
+	ftpsInsecure := fs.Bool("ftps-insecure", false, "skip TLS verify for FTPS/FTPES")
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		args = append(append([]string{}, args[1:]...), args[0])
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "缺少 url")
+		return 2
+	}
+	rawURL := fs.Arg(0)
+	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutMs)*time.Millisecond)
+	defer cancel()
+	items, err := eng.ResolveOnly(ctx, rawURL, engine.Options{
+		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
+		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
+		IncludePattern: strings.Join(includeFlag, ","), ExcludePattern: strings.Join(excludeFlag, ","),
+		FTPSInsecure: *ftpsInsecure,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "解析失败:", err)
+		return 1
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(items)
+	return 0
 }
 
 func defaultStateDir() string {
@@ -252,6 +359,7 @@ type rpcRequest struct {
 	URLs    []string        `json:"urls,omitempty"`
 	Rate    int64           `json:"rate,omitempty"`
 	Options *engine.Options `json:"options,omitempty"`
+	Detail  bool            `json:"detail,omitempty"` // btstats 等详情查询
 
 	// 禁止把二进制内容塞进 NDJSON（下载好的文件内容、BT 种子二进制、原始哈希字节等）。
 	// 这类数据应通过文件路径 / 共享内存 / 文件描述符传递，而不是 JSON/base64。
@@ -410,6 +518,48 @@ func cmdServe(args []string) int {
 		case "limit":
 			eng.SetGlobalRate(req.Rate)
 			write(map[string]any{"ev": "ok", "op": "limit", "rate": req.Rate})
+		case "resolve":
+			// 只解析（不下载）：返回解析出的直链/播放列表/目录树列表
+			opts := engine.Options{}
+			if req.Options != nil {
+				opts = *req.Options
+			}
+			rawURL := req.URL
+			if rawURL == "" && len(req.URLs) > 0 {
+				rawURL = req.URLs[0]
+			}
+			if rawURL == "" {
+				write(map[string]any{"ev": "error", "message": "resolve 需要 url"})
+				continue
+			}
+			resCtx, cancelRes := context.WithTimeout(context.Background(), 120*time.Second)
+			items, err := eng.ResolveOnly(resCtx, rawURL, opts)
+			cancelRes()
+			if err != nil {
+				write(map[string]any{"ev": "error", "message": err.Error()})
+			} else {
+				write(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items})
+			}
+		case "btstats":
+			// 查询 BT 任务的 tracker/peer/分片统计（id 为空返回全部 BT 任务摘要）
+			ids := []string{}
+			if req.ID != "" {
+				ids = append(ids, req.ID)
+			} else {
+				for _, v := range eng.ListViews() {
+					if v.Protocol == "torrent" || v.Protocol == "magnet" {
+						ids = append(ids, v.ID)
+					}
+				}
+			}
+			stats := make([]*engine.BTTaskInfo, 0, len(ids))
+			for _, id := range ids {
+				if info, err := eng.BTStats(id, req.Detail); err == nil && info != nil {
+					info.ID = id
+					stats = append(stats, info)
+				}
+			}
+			write(map[string]any{"ev": "btstats", "stats": stats})
 		case "shutdown":
 			write(map[string]any{"ev": "ok", "op": "shutdown"})
 			return 0
@@ -425,7 +575,7 @@ func cmdServe(args []string) int {
 }
 
 // NDJSON 是控制面协议：只接受这些顶层字段；不承载二进制负载（下载文件内容 / 种子二进制 / 原始哈希字节）。
-var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true}
+var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true}
 
 var serveBinaryFields = map[string]bool{
 	"data": true, "content": true, "bytes": true, "torrent": true, "torrentBase64": true, "sha256Bytes": true,
@@ -440,6 +590,12 @@ var optionsAllowedFields = map[string]bool{
 	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "ed2kServers": true, "ed2kDhtNodes": true,
 	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
+	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
+	"playlist": true, "netdisk": true, "recursive": true, "maxDepth": true, "maxFiles": true,
+	"includePattern": true, "excludePattern": true, "relDir": true, "ftpsInsecure": true,
+	"trackers": true, "trackerSubscriptions": true, "autoSeed": true, "seedOnly": true, "seedName": true,
+	"autoExtract": true, "extractDir": true, "extractDelete": true, "category": true, "autoClassify": true,
+	"postScript": true, "webhooks": true, "githubMirror": true, "githubMirrorAuto": true, "muxMode": true,
 }
 
 // validateServeRequest 校验 NDJSON 顶层字段与 options 字段；返回空串表示通过。
@@ -451,7 +607,7 @@ func validateServeRequest(raw map[string]json.RawMessage) string {
 	}
 	for k := range raw {
 		if !serveAllowedFields[k] {
-			return fmt.Sprintf("unknown field %q：NDJSON 只接受 op/id/url/urls/rate/options；二进制数据请走文件路径 / 共享内存 / 文件描述符", k)
+			return fmt.Sprintf("unknown field %q：NDJSON 只接受 op/id/url/urls/rate/options/detail；二进制数据请走文件路径 / 共享内存 / 文件描述符", k)
 		}
 	}
 	if optRaw, ok := raw["options"]; ok && len(optRaw) > 0 && string(optRaw) != "null" {
