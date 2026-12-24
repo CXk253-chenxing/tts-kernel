@@ -91,6 +91,16 @@ console.log(JSON.stringify({ url: 'https://example.com/x.bin', name: 'x.bin' }))
 		t.Fatalf("超时未及时生效：%s", time.Since(start))
 	}
 
+	// 5.5) process.exit(0) 应视为正常结束（保留已写入 stdout）
+	exitScript := writeJSScript(t, dir, "exit0.js", `
+process.stdout.write(JSON.stringify({ url: 'https://example.com/exit.bin', name: 'exit.bin' }))
+process.exit(0)
+`)
+	items, err = eng.ResolveOnly(ctx, "https://example.com/exit", Options{Resolver: "js", ResolverScript: exitScript, JSRuntime: "goja"})
+	if err != nil || len(items) != 1 || items[0].URL != "https://example.com/exit.bin" {
+		t.Fatalf("process.exit(0) 应按正常结束处理: items=%+v err=%v", items, err)
+	}
+
 	// 6) Promise/async 脚本：goja 是否执行微任务（若不支持则应给出明确错误，而不是空结果）
 	asyncScript := writeJSScript(t, dir, "async.js", `
 Promise.resolve().then(() => console.log(JSON.stringify({ url: 'https://example.com/a.bin', name: 'a.bin' })))

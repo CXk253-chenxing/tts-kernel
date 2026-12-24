@@ -152,15 +152,18 @@ func runJSResolverGoja(ctx context.Context, rawURL string, scriptPath string, op
 	}
 	_ = proc.Set("stdout", makeStream(&stdout))
 	_ = proc.Set("stderr", makeStream(&stderr))
+	exitedZero := false
 	_ = proc.Set("exit", func(call goja.FunctionCall) goja.Value {
 		code := 0
 		if len(call.Arguments) > 0 {
 			code = int(call.Argument(0).ToInteger())
 		}
-		if code != 0 {
-			panic(vm.NewGoError(fmt.Errorf("process.exit(%d)", code)))
+		if code == 0 {
+			// Node 语义：exit(0) 是正常结束；这里用哨兵异常跳出脚本，稍后按成功处理（保留已写入的 stdout）
+			exitedZero = true
+			panic(vm.NewGoError(errors.New("__js_exit_0__")))
 		}
-		panic(vm.NewGoError(errors.New("process.exit(0)")))
+		panic(vm.NewGoError(fmt.Errorf("process.exit(%d)", code)))
 	})
 	_ = vm.Set("process", proc)
 
@@ -177,6 +180,10 @@ func runJSResolverGoja(ctx context.Context, rawURL string, scriptPath string, op
 
 	_, runErr := vm.RunScript(filepath.Base(scriptPath), string(src))
 	vm.ClearInterrupt()
+	if exitedZero && runErr != nil {
+		// process.exit(0)：视为正常结束（输出已写入 stdout 缓冲）
+		runErr = nil
+	}
 
 	if runErr != nil {
 		// 输出超限
