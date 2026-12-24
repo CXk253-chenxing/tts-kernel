@@ -125,6 +125,18 @@ func (e *Engine) loadStates() {
 		if t.Status == StatusDownloading || t.Status == StatusQueued || t.Status == StatusPaused {
 			t.Status = StatusPaused
 		}
+		// 后台自动做种（AutoSeed）的 goroutine 随进程结束而消失：重启后把 seeding 复位，
+		// 否则插件会一直显示「后台自动做种中」而实际上已经没有做种。
+		if t.Seeding {
+			t.Seeding = false
+			t.SeedingDone = nil
+			note := "内核重启，后台自动做种已停止"
+			if t.PostStatus == "" {
+				t.PostStatus = note
+			} else {
+				t.PostStatus += "；" + note
+			}
+		}
 		done := int64(0)
 		for _, s := range t.Segments {
 			done += s.Done
@@ -578,11 +590,10 @@ func (e *Engine) reserveName(ts *taskState) string {
 	e.nameMu.Lock()
 	defer e.nameMu.Unlock()
 	for i := 0; i < 2000; i++ {
-		candidate := base
-		if i > 0 {
-			ext := filepath.Ext(base)
-			stem := strings.TrimSuffix(base, ext)
-			candidate = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		// 追加 " (n)" 后可能超过单文件名上限：先给后缀留空间再截断主干（保留扩展名）
+		candidate := uniqueNameWithSuffix(base, i)
+		if candidate == "" {
+			continue
 		}
 		target := filepath.Join(ts.task.Dir, candidate)
 		if owner, taken := e.reserved[target]; taken && owner != ts.task.ID {

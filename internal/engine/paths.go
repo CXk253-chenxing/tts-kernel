@@ -31,11 +31,15 @@ func SafeSubDir(baseDir, rel string) (string, error) {
 }
 
 // applyCategoryToDir 根据 opts.Category / opts.AutoClassify 计算下载子目录（纯路径计算，不创建目录）。
+// Category 支持多级相对目录（如 "Videos/4K"）：逐段清洗并拒绝 .. / 绝对路径 / 盘符；
+// 不合法时退回单段 sanitizeName，再不行就保持原目录（不静默改写用户目录）。
 func applyCategoryToDir(dir string, opts Options, filename string) string {
-	if strings.TrimSpace(opts.Category) != "" {
-		cat := sanitizeName(opts.Category)
-		if cat != "" && cat != "." && cat != ".." {
-			return filepath.Join(dir, cat)
+	if cat := strings.TrimSpace(opts.Category); cat != "" {
+		if sub, ok := safeRelJoin(dir, cat); ok {
+			return sub
+		}
+		if s := sanitizeName(cat); s != "" && s != "." && s != ".." {
+			return filepath.Join(dir, s)
 		}
 		return dir
 	}
@@ -46,4 +50,38 @@ func applyCategoryToDir(dir string, opts Options, filename string) string {
 		}
 	}
 	return dir
+}
+
+// safeRelJoin 把 rel（可含多级）安全拼到 dir 下，保持 dir 原有形态（相对/绝对都不变）；
+// 拒绝绝对路径、盘符、.. 段与空段。返回 (拼接结果, 是否合法)。
+func safeRelJoin(dir, rel string) (string, bool) {
+	rel = strings.TrimSpace(strings.ReplaceAll(rel, "\\", "/"))
+	rel = strings.TrimPrefix(rel, "/")
+	if rel == "" || rel == "." {
+		return dir, true
+	}
+	if filepath.VolumeName(filepath.FromSlash(rel)) != "" {
+		return "", false
+	}
+	parts := strings.Split(rel, "/")
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "." {
+			continue
+		}
+		if p == ".." {
+			return "", false
+		}
+		// 每段按文件名规则清洗（去控制字符/Windows 非法字符/保留名），清洗后为空则视为非法
+		s := sanitizeName(p)
+		if s == "" || s == "." || s == ".." {
+			return "", false
+		}
+		clean = append(clean, s)
+	}
+	if len(clean) == 0 {
+		return dir, true
+	}
+	return filepath.Join(append([]string{dir}, clean...)...), true
 }

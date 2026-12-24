@@ -7,6 +7,11 @@
 - stdin：一行一条 JSON 命令；stdout：一行一条 JSON 事件/回执。UTF-8。
 - 单行上限 **4 MiB**（超出会报错并结束读循环）。
 - **只传控制信息**：URL、任务 id、选项、状态、数字等。
+- **请求关联 id（`rid`，0.6.0+）**：命令可带 `rid`（≤128 字符），内核在对应回执里原样回显。
+  客户端据此精确匹配回执，不再依赖「回执顺序 = 请求顺序」；不带 `rid` 的旧客户端仍按顺序匹配，
+  内核也保证**一次请求只回一行**（`add` 批量部分失败时把 `failed`/`errors` 并入同一条 `added` 回执，不再额外多写一行 `error`）。
+- 内核**串行**处理 stdin 请求：`add`（最长约 100s，含 resolver/目录树展开）与 `resolve`（最长约 120s）执行期间，
+  其它请求的回执会排在它后面；`progress`/`state`/`log` 是主动事件，不受阻塞，也不占用回执匹配。
 
 ## 不做的事（防呆）
 
@@ -22,13 +27,17 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 
 | op | 参数 | 回执 |
 | --- | --- | --- |
-| `add` | `url` 或 `urls[]`（≤50），可选 `options`（`engine.Options`：`dir`/`name`/`connections`/`speedLimit`/`sha256`/`checksum`/`mirrors`/`headers`/`proxy`/`btFiles`… 及 0.6.0 新增见下） | `{"ev":"added","id":"dl_…","ids":[…]} ` |
+| `add` | `url` 或 `urls[]`（≤50），可选 `options`（`engine.Options`：`dir`/`name`/`connections`/`speedLimit`/`sha256`/`checksum`/`mirrors`/`headers`/`proxy`/`btFiles`… 及 0.6.0 新增见下） | `{"ev":"added","id":"dl_…","ids":[…],"failed":[…],"errors":[…]}`（全部失败时 `{"ev":"error","message":…,"failed":[…],"errors":[…]}`） |
 | `list` | — | `{"ev":"list","tasks":[…]}` |
 | `pause` / `resume` / `cancel` / `retry` | `id` | `{"ev":"ok","op":…,"id":…}` |
+| `remove` | `id` | `{"ev":"ok","op":"remove","id":…}`；从内核彻底移除任务记录（进行中的先取消，**后台自动做种一并停止并关闭 torrent client**），只删记录与运行态，**不删磁盘文件** |
 | `limit` | `rate`（字节/秒，0=不限） | `{"ev":"ok","op":"limit","rate":…}` |
-| `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors"}]}`（只解析不下载） |
+| `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors","relDir"}]}`（只解析不下载；递归/目录树时 `relDir` 给出建议子目录） |
 | `btstats` | 可选 `id`、`detail`（true 附 peer/分片明细） | `{"ev":"btstats","stats":[BTTaskInfo…]}`（不给 id 返回全部 BT 任务摘要） |
 | `shutdown` | — | `{"ev":"ok","op":"shutdown"}` 后退出 |
+
+所有回执在请求带 `rid` 时都会带 `rid`。`add` 的时间预算：总 100s、每个 URL 最多 90s；预算耗尽后剩余 URL 不再尝试并计入 `failed`/`errors`。
+`add` 里即使某个 URL 展开到一半出错，已创建的子任务 id 也会保留在 `ids` 里。
 
 事件：`progress`（`id,total,done,speed`）、`state`（`id,status,error,elapsedMs`）、`error`（`message`）。
 

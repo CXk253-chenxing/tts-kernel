@@ -13,7 +13,10 @@
 
 - **Resolver 解析接口（2026-12-24）**：`resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）+ `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`，
   支持视频页、播放列表（`playlist`）、网盘分享（`netdisk`）解析，解析结果（直链/标题/请求头/镜像）仍交给现有内核下载；
-  `tts-kernel resolve <url>` 与 NDJSON `resolve` op 可只解析不下载；子进程禁 stdin、带超时与输出上限，仅接受 http/https/ftp/ftps/sftp 结果。
+  `tts-kernel resolve <url>` 与 NDJSON `resolve` op 可只解析不下载（含 `recursive` 的 FTP 目录树 / HTTP 递归，返回 `relDir`）；子进程禁 stdin、带超时与输出上限，仅接受 http/https/ftp/ftps/sftp 结果。
+- **NDJSON 交互加固（2026-12-24）**：请求可带关联 id `rid`，回执原样回显（客户端按 rid 精确匹配，旧客户端仍按顺序匹配）；
+  一次请求只回一行（`add` 部分失败把 `failed`/`errors` 并入 `added`）；新增 `remove` op（彻底移除任务记录并停止后台自动做种，不删磁盘文件）；
+  `add` 每 URL 独立 90s 预算、总 100s；`seedName` 生效；`category` 支持多级相对目录；文件名 255 字节上限；重启后复位 `seeding`。
 - **内置纯 Go DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），用 `mp4ff` 把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 先纯 Go、失败回退外部 ffmpeg、再保留分离轨——不再强制依赖外部 ffmpeg。
 - **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；

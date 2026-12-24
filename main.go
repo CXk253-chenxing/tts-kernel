@@ -360,6 +360,9 @@ type rpcRequest struct {
 	Rate    int64           `json:"rate,omitempty"`
 	Options *engine.Options `json:"options,omitempty"`
 	Detail  bool            `json:"detail,omitempty"` // btstats 等详情查询
+	// RID：请求关联 id（可选）。内核在对应回执里原样回显，客户端据此精确匹配回执，
+	// 不再依赖「回执顺序 = 请求顺序」的 FIFO 假设；不带 rid 的旧客户端仍按顺序匹配。
+	RID string `json:"rid,omitempty"`
 
 	// 禁止把二进制内容塞进 NDJSON（下载好的文件内容、BT 种子二进制、原始哈希字节等）。
 	// 这类数据应通过文件路径 / 共享内存 / 文件描述符传递，而不是 JSON/base64。
@@ -397,6 +400,14 @@ func cmdServe(args []string) int {
 		}
 		fmt.Println(string(raw))
 	}
+	// curRID 是当前正在处理的请求的关联 id；reply 把它回显到回执里（引擎主动事件不带 rid）。
+	var curRID string
+	reply := func(v map[string]any) {
+		if curRID != "" {
+			v["rid"] = curRID
+		}
+		write(v)
+	}
 
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
@@ -414,26 +425,33 @@ func cmdServe(args []string) int {
 		if line == "" {
 			continue
 		}
+		curRID = ""
 		var rawReq map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(line), &rawReq); err != nil {
-			write(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
+			reply(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
 			continue
 		}
+		// 关联 id：即使后续校验失败也要回显，客户端才能把回执对到自己的请求上
+		curRID = ridOfRaw(rawReq)
 		if msg := validateServeRequest(rawReq); msg != "" {
-			write(map[string]any{"ev": "error", "message": msg})
+			reply(map[string]any{"ev": "error", "message": msg})
+			curRID = ""
 			continue
 		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			write(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
+			reply(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
+			curRID = ""
 			continue
 		}
 		if len(req.URLs) > 50 {
-			write(map[string]any{"ev": "error", "message": "too many urls (max 50)"})
+			reply(map[string]any{"ev": "error", "message": "too many urls (max 50)"})
+			curRID = ""
 			continue
 		}
 		if len(req.URL) > 8192 {
-			write(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
+			reply(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
+			curRID = ""
 			continue
 		}
 		{
@@ -445,7 +463,8 @@ func cmdServe(args []string) int {
 				}
 			}
 			if tooLong {
-				write(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
+				reply(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
+				curRID = ""
 				continue
 			}
 		}
@@ -460,64 +479,89 @@ func cmdServe(args []string) int {
 				urls = append(urls, req.URL)
 			}
 			if len(urls) == 0 {
-				write(map[string]any{"ev": "error", "message": "missing url"})
+				reply(map[string]any{"ev": "error", "message": "missing url"})
 				continue
 			}
-			addCtx, addCancel := context.WithTimeout(context.Background(), 90*time.Second)
+			// 协议约定：一次请求只回一行。批量部分失败时把失败信息并入同一条回执（failed/errors），
+			// 不能额外再写一行 error —— 插件按 FIFO 匹配回执，多出的行会被错配给后续请求。
+			// 时间预算：总预算 100s（小于插件 120s 请求超时），每个 URL 最多 90s；预算耗尽后剩余 URL 不再尝试并计入失败。
+			addCtx, addCancel := context.WithTimeout(context.Background(), 100*time.Second)
 			ids := make([]string, 0)
-			var lastErr error
-			for _, u := range urls {
-				tasks, err := eng.AddAuto(addCtx, u, opts)
-				if err != nil {
-					lastErr = err
-					continue
+			failed := make([]string, 0)
+			errs := make([]string, 0)
+			for i, u := range urls {
+				if addCtx.Err() != nil {
+					for _, rest := range urls[i:] {
+						failed = append(failed, rest)
+						errs = append(errs, "总时间预算耗尽，未尝试: "+rest)
+					}
+					break
 				}
+				uCtx, uCancel := context.WithTimeout(addCtx, 90*time.Second)
+				tasks, err := eng.AddAuto(uCtx, u, opts)
+				uCancel()
+				// 即使返回错误，也可能已经创建了部分子任务（ExpandAdd 部分成功），这些 id 要保留
 				for _, t := range tasks {
-					ids = append(ids, t.ID)
+					if t != nil && t.ID != "" {
+						ids = append(ids, t.ID)
+					}
+				}
+				if err != nil {
+					failed = append(failed, u)
+					errs = append(errs, err.Error())
 				}
 			}
 			addCancel()
 			if len(ids) == 0 {
 				msg := "add failed"
-				if lastErr != nil {
-					msg = lastErr.Error()
+				if len(errs) > 0 {
+					msg = errs[0]
 				}
-				write(map[string]any{"ev": "error", "message": msg})
+				reply(map[string]any{"ev": "error", "message": msg, "failed": failed, "errors": errs})
 			} else {
-				write(map[string]any{"ev": "added", "id": ids[0], "ids": ids})
+				reply(map[string]any{"ev": "added", "id": ids[0], "ids": ids, "failed": failed, "errors": errs})
 			}
-			if lastErr != nil {
-				write(map[string]any{"ev": "error", "message": lastErr.Error()})
+		case "remove":
+			// 从内核彻底移除任务记录：进行中的先取消；若该 BT 任务在后台自动做种，一并停止做种并关闭 torrent client。
+			// 只删记录与运行态，不删磁盘文件（插件按 deleteFile 自行处理文件）。
+			if req.ID == "" {
+				reply(map[string]any{"ev": "error", "message": "remove 需要 id"})
+				continue
+			}
+			if err := eng.RemoveResult(req.ID); err != nil {
+				reply(map[string]any{"ev": "error", "message": err.Error()})
+			} else {
+				reply(map[string]any{"ev": "ok", "op": "remove", "id": req.ID})
 			}
 		case "retry":
 			if err := eng.Retry(req.ID); err != nil {
-				write(map[string]any{"ev": "error", "message": err.Error()})
+				reply(map[string]any{"ev": "error", "message": err.Error()})
 			} else {
-				write(map[string]any{"ev": "ok", "op": "retry", "id": req.ID})
+				reply(map[string]any{"ev": "ok", "op": "retry", "id": req.ID})
 			}
 		case "pause":
 			if err := eng.Pause(req.ID); err != nil {
-				write(map[string]any{"ev": "error", "message": err.Error()})
+				reply(map[string]any{"ev": "error", "message": err.Error()})
 			} else {
-				write(map[string]any{"ev": "ok", "op": "pause", "id": req.ID})
+				reply(map[string]any{"ev": "ok", "op": "pause", "id": req.ID})
 			}
 		case "resume":
 			if err := eng.Resume(req.ID); err != nil {
-				write(map[string]any{"ev": "error", "message": err.Error()})
+				reply(map[string]any{"ev": "error", "message": err.Error()})
 			} else {
-				write(map[string]any{"ev": "ok", "op": "resume", "id": req.ID})
+				reply(map[string]any{"ev": "ok", "op": "resume", "id": req.ID})
 			}
 		case "cancel":
 			if err := eng.Cancel(req.ID); err != nil {
-				write(map[string]any{"ev": "error", "message": err.Error()})
+				reply(map[string]any{"ev": "error", "message": err.Error()})
 			} else {
-				write(map[string]any{"ev": "ok", "op": "cancel", "id": req.ID})
+				reply(map[string]any{"ev": "ok", "op": "cancel", "id": req.ID})
 			}
 		case "list":
-			write(map[string]any{"ev": "list", "tasks": eng.ListViews()})
+			reply(map[string]any{"ev": "list", "tasks": eng.ListViews()})
 		case "limit":
 			eng.SetGlobalRate(req.Rate)
-			write(map[string]any{"ev": "ok", "op": "limit", "rate": req.Rate})
+			reply(map[string]any{"ev": "ok", "op": "limit", "rate": req.Rate})
 		case "resolve":
 			// 只解析（不下载）：返回解析出的直链/播放列表/目录树列表
 			opts := engine.Options{}
@@ -529,16 +573,16 @@ func cmdServe(args []string) int {
 				rawURL = req.URLs[0]
 			}
 			if rawURL == "" {
-				write(map[string]any{"ev": "error", "message": "resolve 需要 url"})
+				reply(map[string]any{"ev": "error", "message": "resolve 需要 url"})
 				continue
 			}
 			resCtx, cancelRes := context.WithTimeout(context.Background(), 120*time.Second)
 			items, err := eng.ResolveOnly(resCtx, rawURL, opts)
 			cancelRes()
 			if err != nil {
-				write(map[string]any{"ev": "error", "message": err.Error()})
+				reply(map[string]any{"ev": "error", "message": err.Error()})
 			} else {
-				write(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items})
+				reply(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items})
 			}
 		case "btstats":
 			// 查询 BT 任务的 tracker/peer/分片统计（id 为空返回全部 BT 任务摘要）
@@ -559,12 +603,13 @@ func cmdServe(args []string) int {
 					stats = append(stats, info)
 				}
 			}
-			write(map[string]any{"ev": "btstats", "stats": stats})
+			reply(map[string]any{"ev": "btstats", "stats": stats})
 		case "shutdown":
-			write(map[string]any{"ev": "ok", "op": "shutdown"})
+			reply(map[string]any{"ev": "ok", "op": "shutdown"})
 			return 0
 		default:
-			write(map[string]any{"ev": "error", "message": "unknown op: " + req.Op})
+			reply(map[string]any{"ev": "error", "message": "unknown op: " + req.Op})
+			curRID = ""
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -575,7 +620,7 @@ func cmdServe(args []string) int {
 }
 
 // NDJSON 是控制面协议：只接受这些顶层字段；不承载二进制负载（下载文件内容 / 种子二进制 / 原始哈希字节）。
-var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true}
+var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true, "rid": true}
 
 var serveBinaryFields = map[string]bool{
 	"data": true, "content": true, "bytes": true, "torrent": true, "torrentBase64": true, "sha256Bytes": true,
@@ -598,6 +643,22 @@ var optionsAllowedFields = map[string]bool{
 	"postScript": true, "webhooks": true, "githubMirror": true, "githubMirrorAuto": true, "muxMode": true,
 }
 
+// ridOfRaw 从原始请求里取关联 id（rid）；缺失或类型不对返回空串。
+func ridOfRaw(raw map[string]json.RawMessage) string {
+	v, ok := raw["rid"]
+	if !ok || len(v) == 0 || string(v) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(v, &s) != nil {
+		return ""
+	}
+	if len(s) > 128 {
+		return ""
+	}
+	return s
+}
+
 // validateServeRequest 校验 NDJSON 顶层字段与 options 字段；返回空串表示通过。
 func validateServeRequest(raw map[string]json.RawMessage) string {
 	for k := range raw {
@@ -607,7 +668,7 @@ func validateServeRequest(raw map[string]json.RawMessage) string {
 	}
 	for k := range raw {
 		if !serveAllowedFields[k] {
-			return fmt.Sprintf("unknown field %q：NDJSON 只接受 op/id/url/urls/rate/options/detail；二进制数据请走文件路径 / 共享内存 / 文件描述符", k)
+			return fmt.Sprintf("unknown field %q：NDJSON 只接受 op/id/url/urls/rate/options/detail/rid；二进制数据请走文件路径 / 共享内存 / 文件描述符", k)
 		}
 	}
 	if optRaw, ok := raw["options"]; ok && len(optRaw) > 0 && string(optRaw) != "null" {

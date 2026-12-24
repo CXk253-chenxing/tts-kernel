@@ -23,6 +23,9 @@ type ResolvedItem struct {
 	Name    string            `json:"name,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	Mirrors []string          `json:"mirrors,omitempty"`
+	// RelDir 仅在递归/目录树解析时有值：建议落到的相对子目录（已清洗，不含 ..）。
+	// 下载时由调用方并入任务目录（ExpandAdd 内部处理）；只解析时供上层展示/复用。
+	RelDir string `json:"relDir,omitempty"`
 }
 
 const (
@@ -644,6 +647,16 @@ func parseResolverJSON(out []byte) ([]ResolvedItem, error) {
 // ResolveOnly 只执行解析并返回解析出的条目列表，不创建下载任务。
 func (e *Engine) ResolveOnly(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
 	mode := strings.ToLower(strings.TrimSpace(opts.Resolver))
+	explicitResolver := mode == "ytdlp" || mode == "js" || mode == "command"
+
+	// 递归 / 目录树：与 ExpandAdd 用同一套展开规则，保证「只解析」与「解析并下载」结果一致。
+	// （显式指定 resolver 时仍走解析器，保持与 ExpandAdd 的优先级一致。）
+	if !explicitResolver {
+		if items, handled, err := resolveRecursiveOnly(ctx, rawURL, opts); handled {
+			return items, err
+		}
+	}
+
 	needed, _ := shouldAutoResolve(rawURL, opts)
 	if !needed {
 		return nil, nil

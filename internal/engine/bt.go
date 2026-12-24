@@ -176,6 +176,10 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 		}()
 	}
 	if name == "" {
+		// seedName：seedOnly / 后台做种时用户显式指定的种子（文件/目录）名，优先于 torrent 自带名
+		name = opts.SeedName
+	}
+	if name == "" {
 		name = t.Name()
 	}
 	name = sanitizeName(name)

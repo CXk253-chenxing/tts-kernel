@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const userAgent = "tts-kernel/0.1 (+https://github.com/CXk253-chenxing/dsh-chunk-download)"
@@ -362,6 +363,12 @@ func sanitizeName(name string) string {
 	if name == "" || name == "." || name == ".." {
 		return ""
 	}
+	// 单文件名上限（ext4/APFS/NTFS 均为 255 字节）：URL/解析器给出的超长名直接写盘会 ENAMETOOLONG，
+	// 这里按 rune 截断主干并保留扩展名。
+	name = capFileName(name)
+	if name == "" || name == "." || name == ".." {
+		return ""
+	}
 	base := strings.ToUpper(name)
 	if i := strings.IndexByte(base, '.'); i >= 0 {
 		base = base[:i]
@@ -370,6 +377,73 @@ func sanitizeName(name string) string {
 		name = "_" + name
 	}
 	return name
+}
+
+// maxFileNameLen 是常见文件系统（ext4 / APFS / NTFS）的单文件名上限（字节）。
+const maxFileNameLen = 255
+
+// truncateRunes 把 s 截到最多 budget 字节（按 rune 边界，不切碎 UTF-8）。
+func truncateRunes(s string, budget int) string {
+	if budget < 0 {
+		budget = 0
+	}
+	for len(s) > budget {
+		_, size := utf8.DecodeLastRuneInString(s)
+		if size <= 0 {
+			size = 1
+		}
+		s = s[:len(s)-size]
+	}
+	return s
+}
+
+// capFileName 把文件名限制在 255 字节内：保留扩展名，按 rune 截断主干（不切碎 UTF-8）。
+func capFileName(name string) string {
+	if len(name) <= maxFileNameLen {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 32 {
+		// 异常长的「扩展名」不保留，避免主干被挤没
+		ext = ""
+	}
+	stem := strings.TrimSuffix(name, ext)
+	budget := maxFileNameLen - len(ext)
+	if budget < 1 {
+		ext = ""
+		budget = maxFileNameLen
+	}
+	stem = strings.TrimRight(truncateRunes(stem, budget), ". ")
+	if stem == "" {
+		return ""
+	}
+	return stem + ext
+}
+
+// uniqueNameWithSuffix 在 base 后面追加 " (n)" 形式的去重后缀，并保证结果不超过 255 字节：
+// 先给后缀留出空间再截断主干（否则截断会把后缀挤掉，退化回同名）。
+func uniqueNameWithSuffix(base string, n int) string {
+	if n <= 0 {
+		return capFileName(base)
+	}
+	suffix := fmt.Sprintf(" (%d)", n)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	budget := maxFileNameLen - len(ext) - len(suffix)
+	if budget < 1 {
+		// 扩展名 + 后缀就超限：放弃扩展名
+		ext = ""
+		stem = base
+		budget = maxFileNameLen - len(suffix)
+	}
+	if budget < 1 {
+		return ""
+	}
+	stem = strings.TrimRight(truncateRunes(stem, budget), ". ")
+	if stem == "" {
+		return ""
+	}
+	return stem + suffix + ext
 }
 
 // checkNoSymlink 拒绝通过符号链接写入（防止 part/final 指向 dir 之外）。

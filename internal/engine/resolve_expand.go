@@ -223,6 +223,56 @@ func resolveHTTPRecursiveWithRel(ctx context.Context, rawURL string, opts Option
 	return out, nil
 }
 
+// resolveRecursiveOnly 只解析递归/目录树（FTP 目录树、HTTP 同 host 递归），返回带 RelDir 的条目。
+// handled=false 表示这个 URL 不需要递归展开，调用方继续走解析器/直链逻辑。
+// 规则与 ExpandAdd 保持一致：FTP 以 "/" 结尾或 recursive=true 都按目录树展开；HTTP 仅 recursive=true。
+func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options) (items []ResolvedItem, handled bool, err error) {
+	u, _ := url.Parse(strings.TrimSpace(rawURL))
+	if u == nil {
+		return nil, false, nil
+	}
+	scheme := strings.ToLower(u.Scheme)
+	var rows []httpTreeRow
+	switch scheme {
+	case "ftp", "ftps", "ftpes":
+		if !opts.Recursive && !strings.HasSuffix(u.Path, "/") {
+			return nil, false, nil
+		}
+		entries, eerr := resolveFTPTreeEntries(ctx, rawURL, opts)
+		if eerr != nil {
+			return nil, true, eerr
+		}
+		for _, ent := range entries {
+			rows = append(rows, httpTreeRow{item: ent.item, relDir: ent.relDir})
+		}
+	case "http", "https":
+		if !opts.Recursive {
+			return nil, false, nil
+		}
+		r, rerr := resolveHTTPRecursiveWithRel(ctx, rawURL, opts)
+		if rerr != nil {
+			return nil, true, rerr
+		}
+		rows = r
+	default:
+		return nil, false, nil
+	}
+
+	out := make([]ResolvedItem, 0, len(rows))
+	for _, r := range rows {
+		if validateResolvedURL(r.item.URL) != nil {
+			continue
+		}
+		it := r.item
+		it.RelDir = r.relDir
+		out = append(out, it)
+	}
+	if len(out) == 0 && len(rows) > 0 {
+		return nil, true, fmt.Errorf("解析结果全部为不允许的 URL 协议（仅允许 http/https/ftp/ftps/sftp）")
+	}
+	return out, true, nil
+}
+
 // ExpandAdd 是递归 / 目录树 / 解析器展开的统一入口（由 Lead 在 AddAuto 中接线调用）。
 func (e *Engine) ExpandAdd(ctx context.Context, rawURL string, opts Options) ([]*Task, error) {
 	u, _ := url.Parse(strings.TrimSpace(rawURL))
