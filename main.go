@@ -400,13 +400,15 @@ func cmdServe(args []string) int {
 		}
 		fmt.Println(string(raw))
 	}
-	// curRID 是当前正在处理的请求的关联 id；reply 把它回显到回执里（引擎主动事件不带 rid）。
-	var curRID string
-	reply := func(v map[string]any) {
-		if curRID != "" {
-			v["rid"] = curRID
+	// makeReply 为单个请求生成回执函数：把该请求的关联 id（rid）回显到回执里。
+	// 用 per-request 闭包而不是全局变量，这样 add/resolve 可以并发处理而不会串 rid。
+	makeReply := func(rid string) func(map[string]any) {
+		return func(v map[string]any) {
+			if rid != "" {
+				v["rid"] = rid
+			}
+			write(v)
 		}
-		write(v)
 	}
 
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
@@ -425,33 +427,29 @@ func cmdServe(args []string) int {
 		if line == "" {
 			continue
 		}
-		curRID = ""
 		var rawReq map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(line), &rawReq); err != nil {
-			reply(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
+			write(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
 			continue
 		}
 		// 关联 id：即使后续校验失败也要回显，客户端才能把回执对到自己的请求上
-		curRID = ridOfRaw(rawReq)
+		rid := ridOfRaw(rawReq)
+		reply := makeReply(rid)
 		if msg := validateServeRequest(rawReq); msg != "" {
 			reply(map[string]any{"ev": "error", "message": msg})
-			curRID = ""
 			continue
 		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			reply(map[string]any{"ev": "error", "message": "invalid json: " + err.Error()})
-			curRID = ""
 			continue
 		}
 		if len(req.URLs) > 50 {
 			reply(map[string]any{"ev": "error", "message": "too many urls (max 50)"})
-			curRID = ""
 			continue
 		}
 		if len(req.URL) > 8192 {
 			reply(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
-			curRID = ""
 			continue
 		}
 		{
@@ -464,75 +462,80 @@ func cmdServe(args []string) int {
 			}
 			if tooLong {
 				reply(map[string]any{"ev": "error", "message": "url too long (max 8192)"})
-				curRID = ""
 				continue
 			}
 		}
 		switch req.Op {
 		case "add":
-			opts := engine.Options{}
-			if req.Options != nil {
-				opts = *req.Options
-			}
-			urls := append([]string{}, req.URLs...)
-			if req.URL != "" {
-				urls = append(urls, req.URL)
-			}
-			if len(urls) == 0 {
-				reply(map[string]any{"ev": "error", "message": "missing url"})
-				continue
-			}
-			// 协议约定：一次请求只回一行。批量部分失败时把失败信息并入同一条回执（failed/errors），
-			// 不能额外再写一行 error —— 插件按 FIFO 匹配回执，多出的行会被错配给后续请求。
-			// 时间预算：总预算 100s（小于插件 120s 请求超时），每个 URL 最多 90s；预算耗尽后剩余 URL 不再尝试并计入失败。
-			addCtx, addCancel := context.WithTimeout(context.Background(), 100*time.Second)
-			ids := make([]string, 0)
-			failed := make([]string, 0)
-			errs := make([]string, 0)
-			for i, u := range urls {
-				if addCtx.Err() != nil {
-					for _, rest := range urls[i:] {
-						failed = append(failed, rest)
-						errs = append(errs, "总时间预算耗尽，未尝试: "+rest)
+			// 长操作放到 goroutine：内核不再串行阻塞，add 期间 list/pause/cancel/remove 仍可立即处理。
+			go func(req rpcRequest, reply func(map[string]any)) {
+				opts := engine.Options{}
+				if req.Options != nil {
+					opts = *req.Options
+				}
+				urls := append([]string{}, req.URLs...)
+				if req.URL != "" {
+					urls = append(urls, req.URL)
+				}
+				if len(urls) == 0 {
+					reply(map[string]any{"ev": "error", "message": "missing url"})
+					return
+				}
+				// 协议约定：一次请求只回一行。批量部分失败时把失败信息并入同一条回执（failed/errors），
+				// 不能额外再写一行 error —— 插件按 FIFO 匹配回执，多出的行会被错配给后续请求。
+				// 时间预算：总预算 100s（小于插件 120s 请求超时），每个 URL 最多 90s；预算耗尽后剩余 URL 不再尝试并计入失败。
+				addCtx, addCancel := context.WithTimeout(context.Background(), 100*time.Second)
+				ids := make([]string, 0)
+				failed := make([]string, 0)
+				errs := make([]string, 0)
+				for i, u := range urls {
+					if addCtx.Err() != nil {
+						for _, rest := range urls[i:] {
+							failed = append(failed, rest)
+							errs = append(errs, "总时间预算耗尽，未尝试: "+rest)
+						}
+						break
 					}
-					break
-				}
-				uCtx, uCancel := context.WithTimeout(addCtx, 90*time.Second)
-				tasks, err := eng.AddAuto(uCtx, u, opts)
-				uCancel()
-				// 即使返回错误，也可能已经创建了部分子任务（ExpandAdd 部分成功），这些 id 要保留
-				for _, t := range tasks {
-					if t != nil && t.ID != "" {
-						ids = append(ids, t.ID)
+					uCtx, uCancel := context.WithTimeout(addCtx, 90*time.Second)
+					tasks, err := eng.AddAuto(uCtx, u, opts)
+					uCancel()
+					// 即使返回错误，也可能已经创建了部分子任务（ExpandAdd 部分成功），这些 id 要保留
+					for _, t := range tasks {
+						if t != nil && t.ID != "" {
+							ids = append(ids, t.ID)
+						}
+					}
+					if err != nil {
+						failed = append(failed, u)
+						errs = append(errs, err.Error())
 					}
 				}
-				if err != nil {
-					failed = append(failed, u)
-					errs = append(errs, err.Error())
+				addCancel()
+				if len(ids) == 0 {
+					msg := "add failed"
+					if len(errs) > 0 {
+						msg = errs[0]
+					}
+					reply(map[string]any{"ev": "error", "message": msg, "failed": failed, "errors": errs})
+				} else {
+					reply(map[string]any{"ev": "added", "id": ids[0], "ids": ids, "failed": failed, "errors": errs})
 				}
-			}
-			addCancel()
-			if len(ids) == 0 {
-				msg := "add failed"
-				if len(errs) > 0 {
-					msg = errs[0]
-				}
-				reply(map[string]any{"ev": "error", "message": msg, "failed": failed, "errors": errs})
-			} else {
-				reply(map[string]any{"ev": "added", "id": ids[0], "ids": ids, "failed": failed, "errors": errs})
-			}
+			}(req, reply)
 		case "remove":
 			// 从内核彻底移除任务记录：进行中的先取消；若该 BT 任务在后台自动做种，一并停止做种并关闭 torrent client。
 			// 只删记录与运行态，不删磁盘文件（插件按 deleteFile 自行处理文件）。
-			if req.ID == "" {
-				reply(map[string]any{"ev": "error", "message": "remove 需要 id"})
-				continue
-			}
-			if err := eng.RemoveResult(req.ID); err != nil {
-				reply(map[string]any{"ev": "error", "message": err.Error()})
-			} else {
-				reply(map[string]any{"ev": "ok", "op": "remove", "id": req.ID})
-			}
+			// RemoveResult 可能等待任务取消（最多 5s），放 goroutine 避免阻塞其它 op。
+			go func(req rpcRequest, reply func(map[string]any)) {
+				if req.ID == "" {
+					reply(map[string]any{"ev": "error", "message": "remove 需要 id"})
+					return
+				}
+				if err := eng.RemoveResult(req.ID); err != nil {
+					reply(map[string]any{"ev": "error", "message": err.Error()})
+				} else {
+					reply(map[string]any{"ev": "ok", "op": "remove", "id": req.ID})
+				}
+			}(req, reply)
 		case "retry":
 			if err := eng.Retry(req.ID); err != nil {
 				reply(map[string]any{"ev": "error", "message": err.Error()})
@@ -563,27 +566,29 @@ func cmdServe(args []string) int {
 			eng.SetGlobalRate(req.Rate)
 			reply(map[string]any{"ev": "ok", "op": "limit", "rate": req.Rate})
 		case "resolve":
-			// 只解析（不下载）：返回解析出的直链/播放列表/目录树列表
-			opts := engine.Options{}
-			if req.Options != nil {
-				opts = *req.Options
-			}
-			rawURL := req.URL
-			if rawURL == "" && len(req.URLs) > 0 {
-				rawURL = req.URLs[0]
-			}
-			if rawURL == "" {
-				reply(map[string]any{"ev": "error", "message": "resolve 需要 url"})
-				continue
-			}
-			resCtx, cancelRes := context.WithTimeout(context.Background(), 120*time.Second)
-			items, err := eng.ResolveOnly(resCtx, rawURL, opts)
-			cancelRes()
-			if err != nil {
-				reply(map[string]any{"ev": "error", "message": err.Error()})
-			} else {
-				reply(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items})
-			}
+			// 只解析（不下载）：返回解析出的直链/播放列表/目录树列表（长操作，放 goroutine 不阻塞其它 op）
+			go func(req rpcRequest, reply func(map[string]any)) {
+				opts := engine.Options{}
+				if req.Options != nil {
+					opts = *req.Options
+				}
+				rawURL := req.URL
+				if rawURL == "" && len(req.URLs) > 0 {
+					rawURL = req.URLs[0]
+				}
+				if rawURL == "" {
+					reply(map[string]any{"ev": "error", "message": "resolve 需要 url"})
+					return
+				}
+				resCtx, cancelRes := context.WithTimeout(context.Background(), 120*time.Second)
+				items, err := eng.ResolveOnly(resCtx, rawURL, opts)
+				cancelRes()
+				if err != nil {
+					reply(map[string]any{"ev": "error", "message": err.Error()})
+				} else {
+					reply(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items})
+				}
+			}(req, reply)
 		case "btstats":
 			// 查询 BT 任务的 tracker/peer/分片统计（id 为空返回全部 BT 任务摘要）
 			ids := []string{}
@@ -609,7 +614,6 @@ func cmdServe(args []string) int {
 			return 0
 		default:
 			reply(map[string]any{"ev": "error", "message": "unknown op: " + req.Op})
-			curRID = ""
 		}
 	}
 	if err := scanner.Err(); err != nil {

@@ -1,14 +1,18 @@
 package engine
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -228,5 +232,455 @@ func TestLoadStatesResetsSeeding(t *testing.T) {
 	}
 	if !strings.Contains(ts.task.PostStatus, "后台自动做种已停止") {
 		t.Errorf("PostStatus 应记录做种已停止，got %q", ts.task.PostStatus)
+	}
+}
+
+// TestPostProcessFailureKeepsCompleted：后处理（脚本/webhook）失败不能把已下载完成的任务标成 failed，
+// 否则 wait/status 报失败，retry 还会把已下好的文件重下一次（改名成 "name (1)"）。
+func TestPostProcessFailureKeepsCompleted(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 64*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-length", fmt.Sprint(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fail.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eng := New(t.TempDir(), nil)
+	task, err := eng.Add(srv.URL+"/f.bin", Options{Dir: dir, Name: "f.bin", PostScript: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	final, werr := eng.Wait(ctx, task.ID)
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	if final.Status != StatusCompleted {
+		t.Fatalf("后处理失败不应改变下载状态，got %s (error=%q)", final.Status, final.Error)
+	}
+	if !strings.Contains(final.PostStatus, "后处理失败") {
+		t.Fatalf("PostStatus 应记录后处理失败，got %q", final.PostStatus)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "f.bin")); err != nil {
+		t.Fatalf("已下载文件应保留: %v", err)
+	}
+}
+
+// TestCategoryReReservesName：分类目录在下载开始时未知，换目录后必须重新预留名字，
+// 否则新任务会与已在分类目录里的同名文件撞名并覆盖。
+func TestCategoryReReservesName(t *testing.T) {
+	payload := []byte("classified-payload")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-length", fmt.Sprint(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	opts := Options{Dir: dir, Name: "same.mkv", AutoClassify: true}
+	// 第一个任务先下完并落到 Videos/same.bin
+	first, err := eng.Add(srv.URL+"/same.mkv", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, werr := eng.Wait(ctx, first.ID); werr != nil || f.Status != StatusCompleted {
+		t.Fatalf("first task failed: %+v err=%v", f, werr)
+	}
+	// 第二个同名任务：开始时目录里还没有 same.bin（它在 Videos/ 里），必须被改成 same (1).bin
+	second, err := eng.Add(srv.URL+"/same.mkv", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final2, werr := eng.Wait(ctx, second.ID)
+	if werr != nil || final2.Status != StatusCompleted {
+		t.Fatalf("second task failed: %+v err=%v", final2, werr)
+	}
+	if final2.Name == "same.mkv" {
+		t.Fatalf("第二个同名任务应改名，got %q", final2.Name)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "Videos"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("Videos 下应有 2 个文件（不能覆盖），got %d", len(entries))
+	}
+	for _, e := range entries {
+		b, rerr := os.ReadFile(filepath.Join(dir, "Videos", e.Name()))
+		if rerr != nil || string(b) != string(payload) {
+			t.Fatalf("文件 %s 内容异常: %q err=%v", e.Name(), b, rerr)
+		}
+	}
+}
+
+// TestRemoveDuringDownloadDoesNotResurrect：下载中被 remove 后，任务收尾的 saveState 不能把状态文件写回去
+// （否则内核重启后任务复活、插件也可能收到已移除任务的终态事件）。
+func TestRemoveDuringDownloadDoesNotResurrect(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-length", "1048576")
+		w.WriteHeader(200)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release // 卡住下载，制造「下载中 remove」
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	stateDir := t.TempDir()
+	dir := t.TempDir()
+	eng := New(stateDir, nil)
+	task, err := eng.Add(srv.URL+"/slow.bin", Options{Dir: dir, Name: "slow.bin", Connections: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("下载未开始")
+	}
+	if err := eng.RemoveResult(task.ID); err != nil {
+		t.Fatalf("RemoveResult: %v", err)
+	}
+	// 释放服务端，让下载 goroutine 走完收尾（会尝试 saveState / emitEvent）
+	release <- struct{}{}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(stateDir, task.ID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("已移除任务的状态文件不应被重新写回: err=%v", err)
+	}
+	if eng.get(task.ID) != nil {
+		t.Fatal("已移除任务不应回到任务表")
+	}
+}
+
+// TestExtractOwnedFlag：只有本次解压新建的目录才标记 ExtractedOwned（插件据此决定能否整目录删除）。
+func TestExtractOwnedFlag(t *testing.T) {
+	base := t.TempDir()
+	// 默认解压目录（不存在）→ owned
+	zipPath := filepath.Join(base, "pkg.zip")
+	writeStoredZip(t, zipPath, map[string]string{"a.txt": "aaa"})
+	task := Task{ID: "t1", Dir: base, Name: "pkg.zip", Options: Options{AutoExtract: true}}
+	ex, status, err := RunPostProcess(context.Background(), &task)
+	if err != nil {
+		t.Fatalf("RunPostProcess: %v (%s)", err, status)
+	}
+	if !task.ExtractedOwned || ex != filepath.Join(base, "pkg") {
+		t.Fatalf("默认解压目录应 owned=true，got owned=%v dir=%q", task.ExtractedOwned, ex)
+	}
+	// 预存在目录（extractDir 指向已有文件夹）→ not owned
+	shared := filepath.Join(base, "shared")
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	zipPath2 := filepath.Join(base, "pkg2.zip")
+	writeStoredZip(t, zipPath2, map[string]string{"b.txt": "bbb"})
+	task2 := Task{ID: "t2", Dir: base, Name: "pkg2.zip", Options: Options{AutoExtract: true, ExtractDir: "shared"}}
+	if _, status, err := RunPostProcess(context.Background(), &task2); err != nil {
+		t.Fatalf("RunPostProcess2: %v (%s)", err, status)
+	}
+	if task2.ExtractedOwned {
+		t.Fatal("复用预存在目录时 ExtractedOwned 必须为 false")
+	}
+	if _, err := os.Stat(filepath.Join(shared, "keep.txt")); err != nil {
+		t.Fatalf("预存在目录里的原有文件应保留: %v", err)
+	}
+}
+
+// TestPostScriptRunsBeforeExtractDelete：extractDelete 时脚本仍应拿到原压缩包（TTS_FILE 存在）。
+func TestPostScriptRunsBeforeExtractDelete(t *testing.T) {
+	base := t.TempDir()
+	zipPath := filepath.Join(base, "bundle.zip")
+	writeStoredZip(t, zipPath, map[string]string{"hello.txt": "hi"})
+	marker := filepath.Join(base, "marker.txt")
+	script := filepath.Join(base, "check.sh")
+	body := fmt.Sprintf("#!/bin/sh\nif [ -f \"$TTS_FILE\" ]; then echo exists > %q; else echo missing > %q; fi\necho \"$TTS_EXTRACTED_DIR\" >> %q\n", marker, marker, marker)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	task := Task{ID: "t-script", Dir: base, Name: "bundle.zip", Options: Options{
+		AutoExtract: true, ExtractDelete: true, PostScript: script,
+	}}
+	_, status, err := RunPostProcess(context.Background(), &task)
+	if err != nil {
+		t.Fatalf("RunPostProcess: %v (%s)", err, status)
+	}
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 1 || lines[0] != "exists" {
+		t.Fatalf("脚本执行时原压缩包应仍存在（extractDelete 应在脚本之后），got %q", b)
+	}
+	if len(lines) < 2 || lines[1] != filepath.Join(base, "bundle") {
+		t.Fatalf("TTS_EXTRACTED_DIR 应指向解压目录，got %q", b)
+	}
+	if _, err := os.Stat(zipPath); !os.IsNotExist(err) {
+		t.Fatalf("extractDelete 之后原压缩包应被删除: err=%v", err)
+	}
+}
+
+// TestRunPostProcessSkipsDirArchive：BT 任务名可能以 .zip 结尾但实际是目录，不能当压缩包去解。
+func TestRunPostProcessSkipsDirArchive(t *testing.T) {
+	base := t.TempDir()
+	dirTask := filepath.Join(base, "folder.zip")
+	if err := os.MkdirAll(dirTask, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirTask, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	task := Task{ID: "t-dir", Dir: base, Name: "folder.zip", Options: Options{AutoExtract: true}}
+	ex, status, err := RunPostProcess(context.Background(), &task)
+	if err != nil {
+		t.Fatalf("目录任务不应报错: %v (%s)", err, status)
+	}
+	if ex != "" {
+		t.Fatalf("目录任务不应解压，got extractedDir=%q", ex)
+	}
+}
+
+// writeStoredZip 写一个 store（不压缩）的 zip 测试包。
+func writeStoredZip(t *testing.T, path string, files map[string]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, content := range files {
+		w, werr := zw.Create(name)
+		if werr != nil {
+			t.Fatal(werr)
+		}
+		if _, werr = w.Write([]byte(content)); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAutoSeedActuallyUploads：AutoSeed 只设 NoUpload=false 而 cfg.Seed=false 时 anacrolix 不会上传（seeding() 为 false），
+// 后台「做种」其实一个字节都传不出去。这里让另一个内核实例直接从做种中的 AutoSeed 任务下载，验证真的能上传。
+func TestAutoSeedActuallyUploads(t *testing.T) {
+	torrentURL, peerAddr := startManageTestSeeder(t)
+
+	// 给做种方挑一个固定监听端口，方便下载方用 BTPeers 直连
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	dirA := t.TempDir()
+	engA := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	taskA, err := engA.Add(torrentURL, Options{
+		Dir:          dirA,
+		BTPeers:      []string{peerAddr},
+		AutoSeed:     true,
+		BTSeedTimeMs: 30000,
+		BTSeedRatio:  100,
+		BTListenPort: port,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneA, werr := engA.Wait(ctx, taskA.ID)
+	if werr != nil || doneA.Status != StatusCompleted {
+		t.Fatalf("A 下载失败: %+v err=%v", doneA, werr)
+	}
+	t.Cleanup(func() { _ = engA.RemoveResult(taskA.ID) })
+
+	// 等后台做种起来（Seeding=true 且 client 已开始监听）
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st, _ := engA.BTStats(taskA.ID, false)
+		if st != nil && st.Seeding {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("AutoSeed 后台做种未启动")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	// 下载方 B：不配任何外部 seeder，只连 A 的做种端口
+	dirB := t.TempDir()
+	engB := New(t.TempDir(), nil)
+	ctxB, cancelB := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelB()
+	taskB, err := engB.Add(torrentURL, Options{
+		Dir:          dirB,
+		BTPeers:      []string{fmt.Sprintf("127.0.0.1:%d", port)},
+		BTListenPort: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneB, werr := engB.Wait(ctxB, taskB.ID)
+	if werr != nil || doneB.Status != StatusCompleted {
+		t.Fatalf("B 从 AutoSeed 做种方下载失败（说明做种方没有真正上传）: status=%s err=%s werr=%v", doneB.Status, doneB.Error, werr)
+	}
+	// 内容应与 A 下载到的一致
+	aBytes, err := os.ReadFile(filepath.Join(dirA, "manage-payload.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bBytes, err := os.ReadFile(filepath.Join(dirB, "manage-payload.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(aBytes, bBytes) {
+		t.Fatalf("B 下载内容与 A 不一致（len %d vs %d）", len(bBytes), len(aBytes))
+	}
+}
+
+// TestSeedOnlyMarksProgressAndSeeding：seedOnly 直接对已有文件做种时，进度应为 100%（done=total）、
+// 且 seeding 标记可见（前台做种），到期后正常 completed。
+func TestSeedOnlyMarksProgressAndSeeding(t *testing.T) {
+	torrentURL, peerAddr := startManageTestSeeder(t)
+
+	// 先正常下载一份完整文件
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	first, err := eng.Add(torrentURL, Options{Dir: dir, BTPeers: []string{peerAddr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, werr := eng.Wait(ctx, first.ID); werr != nil || f.Status != StatusCompleted {
+		t.Fatalf("首次下载失败: %+v err=%v", f, werr)
+	}
+	if err := eng.RemoveResult(first.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// seedOnly：不下载，直接对已有文件做种（800ms 后到期）
+	seed, err := eng.Add(torrentURL, Options{
+		Dir: dir, BTPeers: []string{peerAddr},
+		SeedOnly: true, BTSeed: true, BTSeedTimeMs: 800,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 做种期间应能看到 Seeding=true 且 Done==Total
+	sawSeeding := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, v := range eng.ListViews() {
+			if v.ID != seed.ID {
+				continue
+			}
+			if v.Seeding {
+				sawSeeding = true
+			}
+			if v.Seeding && v.Total > 0 && v.Done != v.Total {
+				t.Fatalf("seedOnly 做种期间进度应为 100%%：done=%d total=%d", v.Done, v.Total)
+			}
+		}
+		if sawSeeding {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	final, werr := eng.Wait(ctx, seed.ID)
+	if werr != nil || final.Status != StatusCompleted {
+		t.Fatalf("seedOnly 任务未正常完成: %+v err=%v", final, werr)
+	}
+	if !sawSeeding {
+		t.Fatal("seedOnly 做种期间应标记 seeding=true")
+	}
+	for _, v := range eng.ListViews() {
+		if v.ID == seed.ID && v.Total > 0 && v.Done != v.Total {
+			t.Fatalf("seedOnly 完成后进度应为 100%%：done=%d total=%d", v.Done, v.Total)
+		}
+	}
+}
+
+// TestPlaylistWithoutYTDLPErrors：显式要求 playlist/netdisk 解析但没装 yt-dlp 时必须报错，
+// 不能静默回退去下载页面 HTML（否则用户以为下到了视频/网盘文件）。
+func TestPlaylistWithoutYTDLPErrors(t *testing.T) {
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	opts := Options{Playlist: true, Resolver: "auto", ResolverPath: "/nonexistent/yt-dlp"}
+	if _, err := eng.ResolveOnly(ctx, "https://www.youtube.com/playlist?list=PL123", opts); err == nil {
+		t.Fatal("playlist 解析缺少 yt-dlp 应报错")
+	} else if !strings.Contains(err.Error(), "需要 yt-dlp") {
+		t.Fatalf("错误信息应提示安装 yt-dlp，got %v", err)
+	}
+	// 非显式 playlist/netdisk：自动识别未装 yt-dlp 时仍应静默回退（不解析）
+	items, err := eng.ResolveOnly(ctx, "https://www.youtube.com/watch?v=abc", Options{Resolver: "auto", ResolverPath: "/nonexistent/yt-dlp"})
+	if err != nil || len(items) != 0 {
+		t.Fatalf("自动模式未装 yt-dlp 应静默回退：items=%+v err=%v", items, err)
+	}
+}
+
+// TestTerminalEventBeforeWaitReturns：Wait 返回时终态事件必须已经广播（先 saveState → emit → close(doneCh)）。
+// 之前 close(doneCh) 在前，CLI `--json` 会在事件发出前退出而丢掉终态事件，消费方也会在 done 之后才看到 state。
+func TestTerminalEventBeforeWaitReturns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-length", "5")
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	var mu sync.Mutex
+	var states []Status
+	eng := NewWithConfig(t.TempDir(), Config{}, func(ev Event) {
+		if ev.Type == "state" {
+			mu.Lock()
+			states = append(states, ev.Status)
+			mu.Unlock()
+		}
+	})
+	task, err := eng.Add(srv.URL+"/a.bin", Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done, werr := eng.Wait(ctx, task.ID)
+	if werr != nil || done.Status != StatusCompleted {
+		t.Fatalf("wait failed: %+v err=%v", done, werr)
+	}
+	mu.Lock()
+	got := append([]Status(nil), states...)
+	mu.Unlock()
+	found := false
+	for _, s := range got {
+		if s == StatusCompleted {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Wait 返回时应已广播 completed 状态事件，实际事件=%v", got)
 	}
 }

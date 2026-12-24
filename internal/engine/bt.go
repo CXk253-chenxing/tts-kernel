@@ -70,7 +70,9 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 		cfg.DownloadRateLimiter = e.btGlobal
 		e.mu.Unlock()
 	}
-	cfg.Seed = opts.BTSeed
+	// anacrolix 的 seeding() 要求 cfg.Seed=true 才会上传：AutoSeed / SeedOnly 同样要做种，
+	// 只设 NoUpload=false 而 Seed=false 时后台「做种」其实一个字节都不会上传。
+	cfg.Seed = opts.BTSeed || opts.AutoSeed || opts.SeedOnly
 	cfg.NoDefaultPortForwarding = true
 	cfg.ListenPort = opts.BTListenPort
 	client, err := torrent.NewClient(cfg)
@@ -165,6 +167,10 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 			if len(subs) == 0 {
 				return
 			}
+			// 任务已被 remove 移除（client 已关闭）：不要再操作它的 torrent
+			if e.get(ts.task.ID) == nil {
+				return
+			}
 			announce := make([][]string, 0, len(subs))
 			for _, tr := range subs {
 				announce = append(announce, []string{tr})
@@ -187,6 +193,18 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 		name = "download.bin"
 	}
 
+	// 下载已完整、处于做种阶段时被暂停/取消，恢复时直接校验已有数据后继续做种，
+	// 不要重新下载整个种子（BT 没有断点状态，重新下载会重下一遍）。
+	if opts.BTSeed && ts.task.Seeded && !opts.SeedOnly {
+		_ = t.VerifyDataContext(ctx)
+		total := t.Length()
+		ts.mu.Lock()
+		ts.task.Total = total
+		ts.done = total
+		ts.mu.Unlock()
+		return e.seedTorrent(ctx, ts, t, opts, total)
+	}
+
 	if opts.SeedOnly {
 		// 校验已有本地文件后直接做种（不重新下载）。
 		_ = t.VerifyDataContext(ctx)
@@ -194,6 +212,7 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 		ts.mu.Lock()
 		ts.task.Total = total
 		ts.task.Name = name
+		ts.done = total // 已有文件直接做种：进度直接按 100% 显示
 		ts.mu.Unlock()
 		if opts.AutoSeed {
 			keepClient = true
@@ -289,6 +308,17 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 
 // seedTorrent 下载完成后做种，直到 分享率 / 时长 达到要求或 ctx 取消。
 func (e *Engine) seedTorrent(ctx context.Context, ts *taskState, t *torrent.Torrent, opts Options, total int64) error {
+	id := ts.task.ID
+	ts.mu.Lock()
+	ts.task.Seeding = true
+	ts.task.Seeded = true
+	ts.mu.Unlock()
+	e.saveState(ts)
+	doneTrue := true
+	defer func() {
+		// 任务可能已被 remove：setTaskSeedingState 内部会忽略不存在的任务
+		e.setTaskSeedingState(id, false, &doneTrue)
+	}()
 	ratio := opts.BTSeedRatio
 	if ratio <= 0 {
 		ratio = 1.0

@@ -1373,13 +1373,24 @@ func (e *Engine) startProgressTicker(ts *taskState) func() {
 func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath, finalPath string) error {
 	// 自动分类目录（Category / AutoClassify）：在校验与改名前把目标文件归到分类子目录
 	if opts.Category != "" || opts.AutoClassify {
-		dir := applyCategoryToDir(filepath.Dir(finalPath), opts, filepath.Base(finalPath))
-		if dir != filepath.Dir(finalPath) {
+		oldDir := filepath.Dir(finalPath)
+		dir := applyCategoryToDir(oldDir, opts, filepath.Base(finalPath))
+		if dir != oldDir {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return err
 			}
-			newPart := filepath.Join(dir, filepath.Base(partPath))
-			newFinal := filepath.Join(dir, filepath.Base(finalPath))
+			// 分类目录在下载开始时并不知道（名字到 probe 后才有），旧预留只针对 oldDir：
+			// 换目录后必须在新目录里重新预留名字，否则会和已在分类目录里的同名任务/文件撞名互相覆盖。
+			e.releaseReserved(oldDir, filepath.Base(finalPath), ts.task.ID)
+			ts.mu.Lock()
+			ts.task.Dir = dir
+			ts.mu.Unlock()
+			newName := e.reserveName(ts)
+			ts.mu.Lock()
+			ts.task.Name = newName
+			ts.mu.Unlock()
+			newPart := filepath.Join(dir, newName+".part")
+			newFinal := filepath.Join(dir, newName)
 			if err := checkNoSymlink(newPart, newFinal); err != nil {
 				return err
 			}
@@ -1387,9 +1398,6 @@ func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath
 				return err
 			}
 			partPath, finalPath = newPart, newFinal
-			ts.mu.Lock()
-			ts.task.Dir = dir
-			ts.mu.Unlock()
 		}
 	}
 	rawChecksum := strings.TrimSpace(opts.Checksum)

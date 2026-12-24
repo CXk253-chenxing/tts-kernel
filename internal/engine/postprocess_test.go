@@ -182,7 +182,7 @@ func TestExtractTarGzAndTarAndGzAndRunPostProcess(t *testing.T) {
 			ExtractDelete: true,
 		},
 	}
-	exDir, status, err := RunPostProcess(context.Background(), task)
+	exDir, status, err := RunPostProcess(context.Background(), &task)
 	if err != nil {
 		t.Fatalf("RunPostProcess 失败: %v status=%s", err, status)
 	}
@@ -313,7 +313,7 @@ func TestSendWebhooksAndPostProcess(t *testing.T) {
 			Webhooks:   []string{srv.URL},
 		},
 	}
-	_, status, err := RunPostProcess(context.Background(), task)
+	_, status, err := RunPostProcess(context.Background(), &task)
 	if err != nil {
 		t.Fatalf("RunPostProcess 失败: %v (%s)", err, status)
 	}

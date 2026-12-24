@@ -160,6 +160,13 @@ func (e *Engine) saveState(ts *taskState) {
 	if err != nil {
 		return
 	}
+	// 与 RemoveResult 的「删除任务 + 删状态文件」用同一把 e.mu 串行化：
+	// 任务已被移除就不要再写回状态文件（否则内核重启后任务会复活）。
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.tasks[t.ID]; !ok {
+		return
+	}
 	tmp := e.taskFile(t.ID) + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return
@@ -193,10 +200,6 @@ func (e *Engine) List() []Task {
 }
 
 func (e *Engine) emitEvent(ev Event) {
-	select {
-	case <-time.After(10 * time.Millisecond):
-	default:
-	}
 	e.emit(ev)
 }
 
@@ -363,25 +366,38 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 		if taskSnap.Options.AutoExtract || taskSnap.Options.PostScript != "" || len(taskSnap.Options.Webhooks) > 0 {
 			ts.mu.Unlock()
 			ctxPost, cancelPost := context.WithTimeout(context.Background(), 30*time.Minute)
-			extraDir, postSummary, postErr := RunPostProcess(ctxPost, taskSnap)
+			extraDir, postSummary, postErr := RunPostProcess(ctxPost, &taskSnap)
 			cancelPost()
 			ts.mu.Lock()
 			ts.task.ExtractedDir = extraDir
+			ts.task.ExtractedOwned = taskSnap.ExtractedOwned
 			ts.task.PostStatus = postSummary
 			if postErr != nil {
-				ts.task.Status = StatusFailed
-				ts.task.Error = "后处理失败: " + postErr.Error()
+				// 下载本身已完成：后处理（解压/脚本/webhook）失败只记录在 postStatus，
+				// 不能把任务标成 failed —— 否则 wait/status 报失败，retry 还会把已下好的文件重下一次（改名成 "name (1)"）。
+				note := "后处理失败: " + postErr.Error()
+				if ts.task.PostStatus == "" {
+					ts.task.PostStatus = note
+				} else if !strings.Contains(ts.task.PostStatus, note) {
+					ts.task.PostStatus += "；" + note
+				}
 			}
 			status = ts.task.Status
 			errText = ts.task.Error
 		}
 	}
 	ts.started = false
-	close(doneCh)
 	ts.mu.Unlock()
 
+	// 顺序很重要：先落盘状态、再广播终态事件、最后才 close(doneCh)。
+	// 之前是 close(doneCh) 在前，Wait 返回后调用方可能立刻退出（CLI `--json` 就因此丢了终态事件），
+	// 消费者也会在收到 done 之后才看到 state。
 	e.saveState(ts)
-	e.emitEvent(Event{Type: "state", ID: id, Status: status, Error: errText})
+	// 任务已被 remove 移除：不再广播终态事件（插件按事件会在列表里重新长出一条已移除的任务）
+	if e.get(id) != nil {
+		e.emitEvent(Event{Type: "state", ID: id, Status: status, Error: errText})
+	}
+	close(doneCh)
 	go e.schedule()
 }
 
@@ -608,6 +624,19 @@ func (e *Engine) reserveName(ts *taskState) string {
 	return base
 }
 
+// releaseReserved 释放某个目标路径上的预留名（仅当占用者是 id 时才释放）。
+func (e *Engine) releaseReserved(dir, name, id string) {
+	if name == "" {
+		return
+	}
+	target := filepath.Join(dir, name)
+	e.nameMu.Lock()
+	if owner, ok := e.reserved[target]; ok && owner == id {
+		delete(e.reserved, target)
+	}
+	e.nameMu.Unlock()
+}
+
 // SetGlobalRate 同时更新 HTTP 系全局限速器与 BT 的全局 limiter。
 func (e *Engine) SetGlobalRate(limit int64) {
 	e.globalLim.SetRate(limit)
@@ -704,10 +733,11 @@ func (e *Engine) RemoveResult(id string) error {
 	}
 	e.mu.Lock()
 	delete(e.tasks, id)
+	// 在锁内删状态文件：与 saveState 的「检查存在 + 写入」互斥，避免并发写回导致任务复活
+	_ = os.Remove(e.taskFile(id))
 	e.mu.Unlock()
 	// 清理 BT 运行时统计；若还在后台做种，一并停止做种并关闭 torrent client
 	e.CleanupBTTask(id)
-	_ = os.Remove(e.taskFile(id))
 	e.nameMu.Lock()
 	for target, owner := range e.reserved {
 		if owner == id {

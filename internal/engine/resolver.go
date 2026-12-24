@@ -673,7 +673,12 @@ func (e *Engine) ResolveOnly(ctx context.Context, rawURL string, opts Options) (
 	default: // auto / 空
 		items, err = resolveYTDLPDirect(ctx, rawURL, opts, true)
 		if errors.Is(err, errYTDLPNotInstalled) {
-			// 自动模式未装 yt-dlp：静默回退为不解析，由调用方直接 Add 原 URL
+			// 用户显式要求按播放列表/网盘解析却没装 yt-dlp：直接报错，
+			// 不能静默回退成「下载页面 HTML」让用户以为下到了视频。
+			if opts.Playlist || opts.Netdisk {
+				return nil, errors.New("需要 yt-dlp 才能解析播放列表/网盘链接：请安装 yt-dlp（或配置 resolverPath），或改用 resolver=js/command 自定义解析")
+			}
+			// 自动识别到分享页但未装 yt-dlp：静默回退为不解析，由调用方直接 Add 原 URL
 			return nil, nil
 		}
 	}
@@ -735,8 +740,9 @@ func (e *Engine) AddResolved(ctx context.Context, rawURL string, opts Options) (
 		} else {
 			o.Name = nameFromURL(item.URL)
 		}
-		// 合并镜像（仅保留合法协议 URL）
+		// 合并镜像（仅保留合法协议 URL）；解析出的链接若本身是 GitHub 下载地址，也套用镜像前缀
 		mirrors := append([]string{}, opts.Mirrors...)
+		mirrors = append(mirrors, githubMirrorsForURL(item.URL, opts)...)
 		for _, m := range item.Mirrors {
 			if validateResolvedURL(m) == nil {
 				mirrors = append(mirrors, m)

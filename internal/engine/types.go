@@ -138,9 +138,13 @@ type Task struct {
 	StartedAt     *time.Time `json:"startedAt,omitempty"`
 	CompletedAt   *time.Time `json:"completedAt,omitempty"`
 	ExtractedDir  string     `json:"extractedDir,omitempty"` // 自动解压产物目录
-	PostStatus    string     `json:"postStatus,omitempty"`   // 后处理（解压/脚本/webhook）结果摘要
-	Seeding       bool       `json:"seeding,omitempty"`      // 是否处于后台做种阶段
-	SeedingDone   *bool      `json:"seedingDone,omitempty"`  // 后台做种是否已结束
+	// ExtractedOwned：解压目录是否为本次解压新建（false = 复用预先存在的目录）。
+	// 只有 owned 的目录才能在删除任务文件时整目录删除，避免误删用户原有文件。
+	ExtractedOwned bool   `json:"extractedOwned,omitempty"`
+	PostStatus     string `json:"postStatus,omitempty"`  // 后处理（解压/脚本/webhook）结果摘要
+	Seeding        bool   `json:"seeding,omitempty"`     // 是否处于做种阶段（前台 BTSeed / 后台 AutoSeed）
+	Seeded         bool   `json:"seeded,omitempty"`      // 下载已完整、已进入做种阶段（暂停后恢复时据此跳过重新下载）
+	SeedingDone    *bool  `json:"seedingDone,omitempty"` // 后台做种是否已结束
 }
 
 // BTTaskInfo 是 BT 任务的实时统计摘要（随任务列表/详情暴露）。

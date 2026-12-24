@@ -17,6 +17,12 @@
 - **NDJSON 交互加固（2026-12-24）**：请求可带关联 id `rid`，回执原样回显（客户端按 rid 精确匹配，旧客户端仍按顺序匹配）；
   一次请求只回一行（`add` 部分失败把 `failed`/`errors` 并入 `added`）；新增 `remove` op（彻底移除任务记录并停止后台自动做种，不删磁盘文件）；
   `add` 每 URL 独立 90s 预算、总 100s；`seedName` 生效；`category` 支持多级相对目录；文件名 255 字节上限；重启后复位 `seeding`。
+- **功能组合修复（2026-12-24，第二轮自查）**：`AutoSeed`/`SeedOnly` 真正上传（anacrolix 需 `cfg.Seed=true`）；后处理失败只记 `postStatus` 不把下载标 failed；
+  `saveState`/`RemoveResult` 同锁串行化（已移除任务不会复活）；分类换目录后重新预留文件名（避免同名覆盖）；`extractDelete` 在 `postScript` 之后执行；
+  新增 `extractedOwned`（预存在解压目录不整目录删）；`seedOnly` 进度 100%、前台做种标记 `seeding`、暂停做种后恢复不重新下载（`seeded`）；
+  BT 目录任务不当压缩包解；Webhook 带 `files`；解析出的 GitHub 链接也套镜像；显式 `playlist`/`netdisk` 缺 yt-dlp 时报错；
+  终态顺序改为「落盘 → 广播 state 事件 → 再 close(doneCh)」（CLI `--json` 不再丢终态事件）；
+  `serve` 的 `add`/`resolve`/`remove` 改为 goroutine 并发处理（长操作在途时 list/pause/cancel 仍立即响应，回执按 `rid` 匹配）。
 - **内置纯 Go DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），用 `mp4ff` 把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 先纯 Go、失败回退外部 ffmpeg、再保留分离轨——不再强制依赖外部 ffmpeg。
 - **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；

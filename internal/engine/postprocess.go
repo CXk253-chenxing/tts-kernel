@@ -703,25 +703,35 @@ func SendWebhooks(ctx context.Context, urls []string, payload map[string]any) (i
 // 推荐调用方约定：核心文件已下载并落盘到 task.Dir/task.Name；若本函数返回 err != nil，
 // 调用方应将 err 与 status 记入 task.PostStatus / task.ExtractedDir，可自行决定是否把任务
 // 标记为 failed（Lead 当前在 engine.run 中标记 failed，但不会删除已落盘文件）。
-func RunPostProcess(ctx context.Context, task Task) (extractedDir string, status string, err error) {
+func RunPostProcess(ctx context.Context, task *Task) (extractedDir string, status string, err error) {
+	if task == nil {
+		return "", "任务为空", errors.New("nil task")
+	}
 	opts := task.Options
 	fullPath := filepath.Join(task.Dir, task.Name)
 	if abs, aerr := filepath.Abs(fullPath); aerr == nil {
 		fullPath = abs
 	}
 
-	if _, statErr := os.Stat(fullPath); statErr != nil {
+	fi, statErr := os.Stat(fullPath)
+	if statErr != nil {
 		return "", "文件不存在", fmt.Errorf("下载文件不存在: %s: %w", fullPath, statErr)
 	}
 
 	var notes []string
+	archiveDeleted := false
 
-	// 1. 按需自动解压
-	if opts.AutoExtract && isArchiveName(task.Name) {
+	// 1. 按需自动解压（BT 任务名可能是目录，目录不当压缩包解）
+	if opts.AutoExtract && isArchiveName(task.Name) && !fi.IsDir() {
 		destDir, derr := defaultExtractDir(fullPath, opts)
 		if derr != nil {
 			msg := "解压目录计算失败: " + derr.Error()
 			return "", msg, errors.New(msg)
+		}
+		// 记录解压目录是否预先存在：删除任务时只有本次新建的目录才能整目录删除（见 ExtractedOwned）
+		destExisted := false
+		if _, serr := os.Stat(destDir); serr == nil {
+			destExisted = true
 		}
 		exDir, xerr := AutoExtractArchive(fullPath, destDir)
 		if xerr != nil {
@@ -729,17 +739,13 @@ func RunPostProcess(ctx context.Context, task Task) (extractedDir string, status
 			return "", msg, errors.New(msg)
 		}
 		extractedDir = exDir
+		task.ExtractedDir = exDir
+		task.ExtractedOwned = !destExisted
 		notes = append(notes, "已解压到 "+extractedDir)
-		if opts.ExtractDelete {
-			if rerr := os.Remove(fullPath); rerr != nil {
-				notes = append(notes, "删除原压缩包失败: "+rerr.Error())
-			} else {
-				notes = append(notes, "已删除原压缩包")
-			}
-		}
 	}
 
-	// 2. 下载后脚本（或 script 为 URL 时的 webhook）
+	// 2. 下载后脚本（或 script 为 URL 时的 webhook）：在删除原压缩包之前执行，
+	//    这样 extractDelete 时脚本仍能读到原文件（TTS_FILE），也能通过 TTS_EXTRACTED_DIR 访问解压结果。
 	if strings.TrimSpace(opts.PostScript) != "" {
 		pinfo := PostContext{
 			TaskID:       task.ID,
@@ -760,13 +766,35 @@ func RunPostProcess(ctx context.Context, task Task) (extractedDir string, status
 		notes = append(notes, "脚本执行成功")
 	}
 
-	// 3. Webhook 回调
+	// 3. 解压成功后按需删除原压缩包（放在脚本之后，避免脚本拿到的 TTS_FILE 已被删掉）
+	if extractedDir != "" && opts.ExtractDelete {
+		if rerr := os.Remove(fullPath); rerr != nil {
+			notes = append(notes, "删除原压缩包失败: "+rerr.Error())
+		} else {
+			archiveDeleted = true
+			notes = append(notes, "已删除原压缩包")
+		}
+	}
+
+	// 4. Webhook 回调
 	if len(opts.Webhooks) > 0 {
 		var size int64
-		if fi, serr := os.Stat(fullPath); serr == nil {
-			size = fi.Size()
-		} else if extractedDir != "" {
-			// 压缩包已被 ExtractDelete 删除时 size 记为 0
+		if st, serr := os.Stat(fullPath); serr == nil {
+			if st.IsDir() {
+				// 目录型任务（BT）：给出目录内文件总大小而不是目录 inode 大小
+				_ = filepath.WalkDir(fullPath, func(_ string, d os.DirEntry, werr error) error {
+					if werr == nil && !d.IsDir() {
+						if info, ierr := d.Info(); ierr == nil {
+							size += info.Size()
+						}
+					}
+					return nil
+				})
+			} else {
+				size = st.Size()
+			}
+		} else if archiveDeleted {
+			// 压缩包已被 ExtractDelete 删除时 size 记为 0（payload 里 extractedDir 指向解压结果）
 			size = 0
 		}
 		payload := map[string]any{
@@ -779,6 +807,9 @@ func RunPostProcess(ctx context.Context, task Task) (extractedDir string, status
 			"extractedDir": extractedDir,
 			"size":         size,
 			"at":           time.Now().Format(time.RFC3339),
+		}
+		if len(task.Files) > 0 {
+			payload["files"] = task.Files
 		}
 		n, werr := SendWebhooks(ctx, opts.Webhooks, payload)
 		if werr != nil {
