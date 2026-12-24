@@ -291,6 +291,23 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 			}
 			ts.mu.Unlock()
 			if total > 0 && done >= total {
+				// 等所有分片完成存储层标记（PieceState.Marking=false）再关闭 client：
+				// 否则可能刚看到 BytesCompleted==total 就 Close，storage MarkComplete 被中断，
+				// 测试/调用方会看到文件未落盘（历史 flaky：error marking piece complete: closed）。
+				markDeadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(markDeadline) {
+					marking := false
+					for pi := 0; pi < t.NumPieces(); pi++ {
+						if t.PieceState(pi).Marking {
+							marking = true
+							break
+						}
+					}
+					if !marking {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
 				if opts.AutoSeed {
 					// 下载任务正常结束，不阻塞在做种里；torrent/client 所有权交给后台做种 goroutine。
 					keepClient = true

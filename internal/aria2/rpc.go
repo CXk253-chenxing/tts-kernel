@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -113,15 +115,69 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// isLoopbackHostport 判断 Host/Host:port 是否指向回环地址。
+func isLoopbackHostport(hostport string) bool {
+	host := strings.TrimSpace(hostport)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isLoopbackOrigin 判断 Origin 头是否来自回环源（防浏览器跨站调用本地 RPC）。
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return isLoopbackHostport(u.Host)
+}
+
 func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		// 只允许回环 Origin（浏览器跨站请求一律拒绝，防网页 CSRF 调用本地 RPC）
+		if !isLoopbackOrigin(origin) {
+			http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+	}
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+	// 非回环 Host 视为远程访问：必须配置 --rpc-secret
+	if r.Host != "" && !isLoopbackHostport(r.Host) && s.cfg.Secret == "" {
+		http.Error(w, "forbidden: remote access requires --rpc-secret", http.StatusForbidden)
+		return
+	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	jsonp := r.URL.Query().Get("jsoncallback")
+	if jsonp != "" {
+		// JSONP 回调名必须是合法标识符，且只允许回环访问（防 XSS/跨站读取）
+		ok := len(jsonp) <= 64
+		for _, c := range jsonp {
+			if !(c == '_' || c == '$' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+				ok = false
+				break
+			}
+		}
+		if !ok || !isLoopbackHostport(r.Host) {
+			http.Error(w, "forbidden: invalid jsoncallback", http.StatusForbidden)
+			return
+		}
+	}
 	writeJSON := func(v any) {
 		raw, _ := json.Marshal(v)
 		if jsonp != "" {

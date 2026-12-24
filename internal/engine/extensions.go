@@ -283,19 +283,49 @@ func LoadExtensionManifest(path string) (int, error) {
 			return 0, fmt.Errorf("扩展清单不是有效 JSON 对象：%w", err)
 		}
 	}
-	count := 0
+	// 两阶段：先全部校验（含相互之间的 scheme 冲突），全部通过后再注册，避免「注册了一半」。
+	normalized := make([]Extension, 0, len(m.Extensions))
+	seenSchemes := map[string]string{}
 	for _, ext := range m.Extensions {
-		if err := RegisterExtension(ext); err != nil {
-			return count, err
+		norm, err := ValidateExtension(ext)
+		if err != nil {
+			return 0, err
 		}
-		count++
+		for _, sc := range norm.Schemes {
+			if owner, dup := seenSchemes[sc]; dup {
+				return 0, fmt.Errorf("清单内 scheme %q 重复声明（扩展 %s 与 %s）", sc, owner, norm.Name)
+			}
+			seenSchemes[sc] = norm.Name
+		}
+		normalized = append(normalized, norm)
+	}
+	// 与已注册扩展的 scheme 冲突检查
+	extRegistry.mu.RLock()
+	for _, existing := range extRegistry.extensions {
+		for _, sc := range existing.Schemes {
+			if owner, dup := seenSchemes[sc]; dup && owner != existing.Name {
+				extRegistry.mu.RUnlock()
+				return 0, fmt.Errorf("scheme %q 已被扩展 %s 占用（清单中的 %s）", sc, existing.Name, owner)
+			}
+		}
+	}
+	extRegistry.mu.RUnlock()
+	for _, f := range m.Features {
+		if !extFeatureRe.MatchString(strings.TrimSpace(f.Name)) {
+			return 0, fmt.Errorf("功能名不合法：%q", f.Name)
+		}
+	}
+	for _, ext := range normalized {
+		if err := RegisterExtension(ext); err != nil {
+			return 0, err
+		}
 	}
 	for _, f := range m.Features {
 		if err := RegisterFeature(f); err != nil {
-			return count, err
+			return 0, err
 		}
 	}
-	return count, nil
+	return len(normalized), nil
 }
 
 func extensionByName(name string) *Extension {

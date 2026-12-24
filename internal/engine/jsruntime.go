@@ -17,6 +17,9 @@ import (
 // 没有 Node 环境时提示用户下载 Node.js 运行时。
 var errJSSandboxUnsupported = errors.New("js sandbox: script needs Node APIs")
 
+// ErrJSSandboxUnsupported 是 errJSSandboxUnsupported 的导出别名（供 main 的 __js-sandbox 子命令识别）。
+var ErrJSSandboxUnsupported = errJSSandboxUnsupported
+
 // ErrNeedNode 是给上层（插件）的明确信号：脚本需要 Node.js 环境，但当前没有安装。
 // 错误文本以 "NEED_NODE:" 开头，插件据此提示用户是否下载 Node.js。
 var ErrNeedNode = errors.New("NEED_NODE")
@@ -69,7 +72,7 @@ func isJSSandboxUnsupported(err error) bool {
 //   - 不提供 require / module / exports / fs / 网络 / 定时器 / 子进程等任何宿主能力；
 //   - 脚本与 stdout 大小有上限，执行有超时（ctx 取消也会中断），栈深度受限；
 //   - 不允许访问内核进程的环境变量（只暴露 TTS_RESOLVER_URL，避免泄露宿主凭据）。
-func runJSResolverGoja(ctx context.Context, rawURL string, scriptPath string, opts Options) ([]byte, error) {
+func runJSResolverGojaInProcess(ctx context.Context, rawURL string, scriptPath string, opts Options) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -225,4 +228,35 @@ func stderrSuffix(s string) string {
 		s = s[len(s)-resolverMaxStderr:]
 	}
 	return "；脚本 stderr: " + s
+}
+
+// RunJSResolverGojaChild 是 `tts-kernel __js-sandbox` 子命令的入口：在独立进程里执行 goja 沙箱。
+func RunJSResolverGojaChild(rawURL, scriptPath string, opts Options) ([]byte, error) {
+	return runJSResolverGojaInProcess(context.Background(), rawURL, scriptPath, opts)
+}
+
+// runJSResolverGoja 在隔离的子进程里执行 goja 沙箱（带内存上限、崩溃隔离）；
+// 测试二进制 / 显式 TTS_JS_INPROCESS=1 时退回进程内执行。
+func runJSResolverGoja(ctx context.Context, rawURL string, scriptPath string, opts Options) ([]byte, error) {
+	if os.Getenv("TTS_JS_INPROCESS") == "1" || strings.HasSuffix(filepath.Base(os.Args[0]), ".test") {
+		return runJSResolverGojaInProcess(ctx, rawURL, scriptPath, opts)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return runJSResolverGojaInProcess(ctx, rawURL, scriptPath, opts)
+	}
+	args := []string{"__js-sandbox", scriptPath, rawURL}
+	args = append(args, opts.ResolverArgs...)
+	timeout := jsSandboxTimeout(opts)
+	out, stderr, err := runResolverCommandSplit(ctx, exe, args, []string{"TTS_RESOLVER_URL=" + rawURL}, timeout)
+	if err != nil {
+		if strings.Contains(stderr, "JS_SANDBOX_UNSUPPORTED") {
+			return nil, fmt.Errorf("%w: %s", errJSSandboxUnsupported, strings.TrimSpace(strings.TrimPrefix(stderr, "JS_SANDBOX_UNSUPPORTED")))
+		}
+		if strings.Contains(stderr, "JS_SANDBOX_OUTPUT_LIMIT") {
+			return nil, fmt.Errorf("JS 解析器输出超过 %dMB 上限，已终止", resolverMaxStdout>>20)
+		}
+		return nil, err
+	}
+	return out, nil
 }

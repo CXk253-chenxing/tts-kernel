@@ -177,6 +177,51 @@ func resolverTimeout(opts Options) time.Duration {
 	return d
 }
 
+// runResolverCommandSplit 与 runResolverCommand 类似，但同时返回 stderr（用于识别沙箱子进程的错误标记）。
+func runResolverCommandSplit(ctx context.Context, bin string, args []string, extraEnv []string, timeout time.Duration) ([]byte, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, args...)
+	cmd.Stdin = nil
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", fmt.Errorf("创建解析器 stdout 管道失败: %w", err)
+	}
+	var stderrBuf limitedBuffer
+	stderrBuf.max = resolverMaxStderr
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		return nil, "", fmt.Errorf("启动解析器 %q 失败: %w", bin, err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdoutPipe, resolverMaxStdout+1))
+	if int64(len(data)) > resolverMaxStdout {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, stderrBuf.suffix(), fmt.Errorf("解析器输出超过 %dMB 上限，已终止", resolverMaxStdout>>20)
+	}
+	waitErr := cmd.Wait()
+	stderrText := stderrBuf.suffix()
+	if readErr != nil {
+		return nil, stderrText, fmt.Errorf("读取解析器输出失败: %w", readErr)
+	}
+	if cctx.Err() != nil {
+		if ctx.Err() != nil {
+			return nil, stderrText, fmt.Errorf("解析器被取消: %w", ctx.Err())
+		}
+		return nil, stderrText, fmt.Errorf("解析器执行超时（%s）已终止%s", timeout, stderrText)
+	}
+	if waitErr != nil {
+		return nil, stderrText, fmt.Errorf("解析器退出异常: %v%s", waitErr, stderrText)
+	}
+	return data, stderrText, nil
+}
+
 // runResolverCommand 运行外部解析程序（严禁 shell 拼接）。
 // 安全约束：Stdin=nil、CommandContext 超时/取消、stdout 限制 8MB、stderr 只保留最后 4KB。
 func runResolverCommand(ctx context.Context, bin string, args []string, extraEnv []string, timeout time.Duration) ([]byte, error) {

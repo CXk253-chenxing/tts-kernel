@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +97,8 @@ func main() {
 		os.Exit(cmdDetect(os.Args[2:]))
 	case "resolve":
 		os.Exit(cmdResolve(os.Args[2:]))
+	case "__js-sandbox":
+		os.Exit(cmdJSSandbox(os.Args[2:]))
 	case "extensions":
 		os.Exit(cmdExtensions(os.Args[2:]))
 	case "protocols":
@@ -176,6 +180,8 @@ func cmdFetch(args []string) int {
 	muxMode := fs.String("mux-mode", "", "DASH mux: auto|purego|ffmpeg|none")
 	extensionFlag := mirrorFlag{}
 	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
+	fetchAllowDirs := mirrorFlag{}
+	fs.Var(&fetchAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
 	// 允许 URL 写在选项前（Go flag 遇到首个非选项就停止解析，这里把首个位置参数挪到末尾）
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
@@ -189,6 +195,10 @@ func cmdFetch(args []string) int {
 	}
 	url := fs.Arg(0)
 	mirrors := []string(mirrorsFlag)
+	if roots := resolveAllowedDirs([]string(fetchAllowDirs)); len(roots) > 0 && !withinAllowedDir(*dir, roots) {
+		fmt.Fprintf(os.Stderr, "目录不在允许的 allow-dir 范围内: %s\n", *dir)
+		return 2
+	}
 	for _, msg := range loadExtensions([]string(extensionFlag)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
@@ -291,6 +301,66 @@ func cmdProtocols(args []string) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(engine.Protocols())
+	return 0
+}
+
+// withinAllowedDir 判断 dir 是否落在 allow-dir 白名单内（未配置白名单时视为不限制）。
+func withinAllowedDir(dir string, roots []string) bool {
+	if len(roots) == 0 {
+		return true
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		rel, rerr := filepath.Rel(root, abs)
+		if rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveAllowedDirs 把 --allow-dir 参数解析成绝对路径。
+func resolveAllowedDirs(flags []string) []string {
+	var out []string
+	for _, p := range flags {
+		if abs, err := filepath.Abs(p); err == nil {
+			out = append(out, abs)
+		}
+	}
+	return out
+}
+
+// cmdJSSandbox 是内部子命令：在独立进程（带内存上限）里执行 goja 沙箱。
+// 用法：tts-kernel __js-sandbox <script> <url> [resolverArgs...]
+func cmdJSSandbox(args []string) int {
+	setSandboxMemoryLimit()
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "JS_SANDBOX_USAGE: __js-sandbox <script> <url> [args...]")
+		return 2
+	}
+	script, rawURL := args[0], args[1]
+	opts := engine.Options{ResolverArgs: args[2:]}
+	out, err := engine.RunJSResolverGojaChild(rawURL, script, opts)
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case errors.Is(err, engine.ErrJSSandboxUnsupported):
+			fmt.Fprintln(os.Stderr, "JS_SANDBOX_UNSUPPORTED "+msg)
+			return 3
+		case strings.Contains(msg, "输出超过"):
+			fmt.Fprintln(os.Stderr, "JS_SANDBOX_OUTPUT_LIMIT "+msg)
+			return 4
+		default:
+			fmt.Fprintln(os.Stderr, msg)
+			return 1
+		}
+	}
+	if _, werr := os.Stdout.Write(out); werr != nil {
+		return 1
+	}
 	return 0
 }
 
@@ -459,12 +529,15 @@ func cmdServe(args []string) int {
 	fs.Var(&serveOverseas, "overseas-host", "host suffix routed via proxy when autoProxy (repeatable)")
 	serveExtensions := mirrorFlag{}
 	fs.Var(&serveExtensions, "extension", "extension manifest JSON (repeatable)")
+	serveAllowDirs := mirrorFlag{}
+	fs.Var(&serveAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	for _, msg := range loadExtensions([]string(serveExtensions)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
+	serveAllowedRoots := resolveAllowedDirs([]string(serveAllowDirs))
 
 	// 长操作（add/resolve/remove）并发上限：避免大量请求同时展开/解析打爆 goroutine 与内存
 	longOpSem := make(chan struct{}, 8)
@@ -571,6 +644,15 @@ func cmdServe(args []string) int {
 				if len(urls) == 0 {
 					reply(map[string]any{"ev": "error", "message": "missing url"})
 					return
+				}
+				if len(serveAllowedRoots) > 0 {
+					if opts.Dir == "" {
+						opts.Dir = serveAllowedRoots[0]
+					}
+					if !withinAllowedDir(opts.Dir, serveAllowedRoots) {
+						reply(map[string]any{"ev": "error", "message": fmt.Sprintf("目录不在允许的 allow-dir 范围内: %s", opts.Dir)})
+						return
+					}
 				}
 				// 协议约定：一次请求只回一行。批量部分失败时把失败信息并入同一条回执（failed/errors），
 				// 不能额外再写一行 error —— 插件按 FIFO 匹配回执，多出的行会被错配给后续请求。
