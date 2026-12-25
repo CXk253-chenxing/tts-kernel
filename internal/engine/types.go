@@ -92,8 +92,16 @@ type Options struct {
 	// DASH A/V 合并方式
 	MuxMode string `json:"muxMode,omitempty"` // auto（默认：内置纯 Go muxer → ffmpeg）| purego | ffmpeg | none
 
+	// AllowPrivateNetwork 允许访问内网/回环/链路本地地址（默认拒绝，防 SSRF；
+	// 回环源任务自己的子请求默认允许回环）。
+	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
+	// AllowHTML 允许下载返回 text/html 的页面（默认：非 .html/.htm 的 HTML 响应会被拒绝，避免把分享页当文件）。
+	AllowHTML bool `json:"allowHTML,omitempty"`
+
 	originHost   string // 内部：任务主 URL 的 host（用于跨域时过滤敏感请求头，不序列化）
 	originScheme string // 内部：任务主 URL 的 scheme（用于 https→http 降级时过滤敏感请求头）
+	// sharePageHint：解析器自动回退时标记原 URL 是网盘/视频分享页，下载时若返回 HTML 则明确报错
+	sharePageHint bool
 }
 
 // Segment 是一段连续的下载区间。Done 表示从 Begin 起已写入的字节数。

@@ -193,3 +193,24 @@ func TestServeExtensionRegistry(t *testing.T) {
 		t.Fatal("serve 未退出")
 	}
 }
+
+// 白名单 fail-closed：显式 --allow-dir 全为空/非法时必须报错，不能退化为不限制。
+func TestAllowDirFailClosed(t *testing.T) {
+	if roots, err := resolveAllowedDirs([]string{"", "   "}); err == nil || len(roots) != 0 {
+		t.Fatalf("空 allow-dir 应报错，got roots=%v err=%v", roots, err)
+	}
+	roots, err := resolveAllowedDirs([]string{"/tmp/allow-a", "/tmp/allow-b"})
+	if err != nil || len(roots) != 2 {
+		t.Fatalf("合法 allow-dir 失败：%v %v", roots, err)
+	}
+	if !withinAllowedDir("/tmp/allow-a/sub", roots) || withinAllowedDir("/etc", roots) {
+		t.Fatalf("withinAllowedDir 判定异常")
+	}
+	// 未配置 --allow-dir（roots 为空）时仍是不限制；显式配置但解析为空会先在 resolveAllowedDirs 报错。
+	if !withinAllowedDir("/tmp/anything", nil) {
+		t.Fatalf("未配置白名单时应允许任意目录")
+	}
+	if _, err := resolveAllowedDirs([]string{"relative-ok"}); err != nil {
+		t.Fatalf("相对路径应转成绝对路径：%v", err)
+	}
+}

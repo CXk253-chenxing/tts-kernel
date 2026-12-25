@@ -90,6 +90,10 @@ func resolveHTTPRecursiveWithRel(ctx context.Context, rawURL string, opts Option
 	}
 	maxDepth := clampFTPDepth(opts.MaxDepth)
 	maxFiles := clampMaxFiles(opts.MaxFiles)
+	if opts.originHost == "" {
+		opts.originHost = u0.Host
+		opts.originScheme = strings.ToLower(u0.Scheme)
+	}
 	e := &Engine{}
 	client := e.clientFor(opts)
 

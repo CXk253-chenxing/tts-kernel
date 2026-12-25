@@ -20,6 +20,12 @@ import (
 	"tts-kernel/internal/engine"
 )
 
+const (
+	kernelVersion = "0.6.0"
+	// ndjsonAPI 是 NDJSON 服务协议版本；插件启动时可据此检查版本兼容性。
+	ndjsonAPI = 2
+)
+
 func usage() {
 	fmt.Fprintln(os.Stderr, `tts-kernel —— DSH 下载内核（M0）
 用法：
@@ -76,7 +82,10 @@ func usage() {
   --auto-extract       下载完成后自动解压（zip/7z/rar/tar*）；--extract-dir 指定子目录；--extract-delete 删原包
   --category <目录>    下载到分类子目录；--auto-classify 按扩展名自动分类（Images/Videos/...）
   --post-script <脚本> 下载后执行脚本（.sh/.py/可执行文件，传文件路径为 argv[1]）
-  --webhook <url>      完成后 POST JSON 通知（可重复）`)
+  --webhook <url>      完成后 POST JSON 通知（可重复）
+  --allow-dir <目录>   目录白名单（可重复；serve/fetch；显式配置但全部为空/非法时启动失败）
+  --allow-private      允许访问内网/回环/链路本地地址（默认拒绝，防 SSRF）
+  --allow-html         允许下载返回 HTML 的页面（默认拒绝，避免把分享页当文件）`)
 }
 
 func main() {
@@ -86,7 +95,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "version":
-		fmt.Println("tts-kernel 0.6.0")
+		fmt.Println("tts-kernel " + kernelVersion)
 	case "fetch":
 		os.Exit(cmdFetch(os.Args[2:]))
 	case "serve":
@@ -182,6 +191,8 @@ func cmdFetch(args []string) int {
 	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
 	fetchAllowDirs := mirrorFlag{}
 	fs.Var(&fetchAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
+	fetchAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
+	fetchAllowHTML := fs.Bool("allow-html", false, "allow downloading HTML responses as files")
 	// 允许 URL 写在选项前（Go flag 遇到首个非选项就停止解析，这里把首个位置参数挪到末尾）
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
@@ -195,7 +206,12 @@ func cmdFetch(args []string) int {
 	}
 	url := fs.Arg(0)
 	mirrors := []string(mirrorsFlag)
-	if roots := resolveAllowedDirs([]string(fetchAllowDirs)); len(roots) > 0 && !withinAllowedDir(*dir, roots) {
+	roots, rerr := resolveAllowedDirs([]string(fetchAllowDirs))
+	if rerr != nil {
+		fmt.Fprintln(os.Stderr, "allow-dir 配置无效:", rerr)
+		return 2
+	}
+	if len(roots) > 0 && !withinAllowedDir(*dir, roots) {
 		fmt.Fprintf(os.Stderr, "目录不在允许的 allow-dir 范围内: %s\n", *dir)
 		return 2
 	}
@@ -223,6 +239,7 @@ func cmdFetch(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(prefixFlag), OverseasHosts: []string(overseasFlag),
+		AllowPrivateNetwork: *fetchAllowPrivate,
 	}, emit)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -237,6 +254,7 @@ func cmdFetch(args []string) int {
 		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime,
 		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2), MaxBandwidth: *maxBW,
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
+		AllowPrivateNetwork: *fetchAllowPrivate, AllowHTML: *fetchAllowHTML,
 		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
 		IncludePattern: strings.Join(includeFlag, ","), ExcludePattern: strings.Join(excludeFlag, ","),
 		FTPSInsecure: *ftpsInsecure, Trackers: []string(trackersFlag), TrackerSubscriptions: []string(trackerSubsFlag),
@@ -323,14 +341,27 @@ func withinAllowedDir(dir string, roots []string) bool {
 }
 
 // resolveAllowedDirs 把 --allow-dir 参数解析成绝对路径。
-func resolveAllowedDirs(flags []string) []string {
-	var out []string
-	for _, p := range flags {
-		if abs, err := filepath.Abs(p); err == nil {
-			out = append(out, abs)
-		}
+// 显式配置了 --allow-dir 但全部/部分条目无效时直接失败，禁止“白名单失效 → 退化为不限制”（fail-closed）。
+func resolveAllowedDirs(flags []string) ([]string, error) {
+	if len(flags) == 0 {
+		return nil, nil
 	}
-	return out
+	out := make([]string, 0, len(flags))
+	for _, p := range flags {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return nil, fmt.Errorf("--allow-dir 不能为空（显式配置白名单时禁止失效开放）")
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return nil, fmt.Errorf("--allow-dir 路径无效 %q: %w", p, err)
+		}
+		out = append(out, abs)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--allow-dir 未提供有效目录（禁止失效开放）")
+	}
+	return out, nil
 }
 
 // cmdJSSandbox 是内部子命令：在独立进程（带内存上限）里执行 goja 沙箱。
@@ -401,6 +432,7 @@ func cmdResolve(args []string) int {
 	ftpsInsecure := fs.Bool("ftps-insecure", false, "skip TLS verify for FTPS/FTPES")
 	resolveExt := mirrorFlag{}
 	fs.Var(&resolveExt, "extension", "extension manifest JSON (repeatable)")
+	resolveAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
 	}
@@ -415,14 +447,14 @@ func cmdResolve(args []string) int {
 	for _, msg := range loadExtensions([]string(resolveExt)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
-	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{}, nil)
+	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{AllowPrivateNetwork: *resolveAllowPrivate}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutMs)*time.Millisecond)
 	defer cancel()
 	items, err := eng.ResolveOnly(ctx, rawURL, engine.Options{
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
 		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
 		IncludePattern: strings.Join(includeFlag, ","), ExcludePattern: strings.Join(excludeFlag, ","),
-		FTPSInsecure: *ftpsInsecure,
+		FTPSInsecure: *ftpsInsecure, AllowPrivateNetwork: *resolveAllowPrivate,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "解析失败:", err)
@@ -531,13 +563,18 @@ func cmdServe(args []string) int {
 	fs.Var(&serveExtensions, "extension", "extension manifest JSON (repeatable)")
 	serveAllowDirs := mirrorFlag{}
 	fs.Var(&serveAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
+	serveAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	for _, msg := range loadExtensions([]string(serveExtensions)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
-	serveAllowedRoots := resolveAllowedDirs([]string(serveAllowDirs))
+	serveAllowedRoots, serveRootsErr := resolveAllowedDirs([]string(serveAllowDirs))
+	if serveRootsErr != nil {
+		fmt.Fprintln(os.Stderr, "allow-dir 配置无效:", serveRootsErr)
+		return 2
+	}
 
 	// 长操作（add/resolve/remove）并发上限：避免大量请求同时展开/解析打爆 goroutine 与内存
 	longOpSem := make(chan struct{}, 8)
@@ -573,6 +610,7 @@ func cmdServe(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(servePrefixes), OverseasHosts: []string(serveOverseas),
+		AllowPrivateNetwork: *serveAllowPrivate,
 	}, func(ev engine.Event) { write(ev) })
 
 	if *resume {
@@ -625,6 +663,11 @@ func cmdServe(args []string) int {
 			}
 		}
 		switch req.Op {
+		case "version":
+			reply(map[string]any{
+				"ev": "version", "version": kernelVersion, "api": ndjsonAPI, "protocol": "ndjson",
+				"minPlugin": "0.6.0",
+			})
 		case "add":
 			if !acquireLong() {
 				reply(map[string]any{"ev": "error", "message": "内核繁忙：并发操作过多，请稍后重试"})
@@ -769,7 +812,7 @@ func cmdServe(args []string) int {
 				if err != nil {
 					reply(map[string]any{"ev": "error", "message": err.Error()})
 				} else {
-					reply(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items})
+					reply(map[string]any{"ev": "resolved", "url": rawURL, "count": len(items), "items": items, "sharePage": engine.LooksLikeSharePage(rawURL)})
 				}
 			}(req, reply)
 		case "btstats":
@@ -855,6 +898,7 @@ var optionsAllowedFields = map[string]bool{
 	"trackers": true, "trackerSubscriptions": true, "autoSeed": true, "seedOnly": true, "seedName": true,
 	"autoExtract": true, "extractDir": true, "extractDelete": true, "category": true, "autoClassify": true,
 	"postScript": true, "webhooks": true, "githubMirror": true, "githubMirrorAuto": true, "muxMode": true,
+	"allowPrivateNetwork": true, "allowHTML": true,
 }
 
 // ridOfRaw 从原始请求里取关联 id（rid）；缺失或类型不对返回空串。
@@ -910,6 +954,7 @@ func cmdRPC(args []string) int {
 	globalRate := fs.Int64("global-rate", 0, "global rate limit")
 	hostLimit := fs.Int("host-limit", 32, "per-host connection limit")
 	resume := fs.Bool("resume", false, "resume paused tasks on start")
+	rpcAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
 	rpcPrefixes := mirrorFlag{}
 	fs.Var(&rpcPrefixes, "mirror-prefix", "mirror prefix for autoMirror (repeatable)")
 	rpcOverseas := mirrorFlag{}
@@ -922,6 +967,7 @@ func cmdRPC(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(rpcPrefixes), OverseasHosts: []string(rpcOverseas),
+		AllowPrivateNetwork: *rpcAllowPrivate,
 	}, func(ev engine.Event) {
 		if srv != nil {
 			srv.HandleEvent(ev)

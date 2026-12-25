@@ -19,6 +19,10 @@
 - **NDJSON 交互加固（2026-12-24）**：请求可带关联 id `rid`，回执原样回显（客户端按 rid 精确匹配，旧客户端仍按顺序匹配）；
   一次请求只回一行（`add` 部分失败把 `failed`/`errors` 并入 `added`）；新增 `remove` op（彻底移除任务记录并停止后台自动做种，不删磁盘文件）；
   `add` 每 URL 独立 90s 预算、总 100s；`seedName` 生效；`category` 支持多级相对目录；文件名 255 字节上限；重启后复位 `seeding`。
+- **功能/安全补强（2026-12-25）**：SSRF 防护（默认拒绝私网/回环/链路本地/云元数据及重定向/子请求目标；`--allow-private` / `allowPrivateNetwork` 显式放行；
+  回环源任务自身允许回环）；分享页/错误页 HTML 默认拒绝下载（`allowHTML` 显式放行）；Content-Disposition 支持 `filename*=ISO-8859-1''...` 与 MIME encoded-word；
+  单流下载遇到 `Content-Encoding: gzip` 自动解压；NDJSON `version` op（`api`/`minPlugin`）供插件握手；`--allow-dir` 全空/非法时启动失败（禁止白名单失效开放）；
+  Android 二进制沙箱按当前 VmSize 设置 `RLIMIT_AS`（CGO/bionic 预留 12GB 虚拟地址，固定 4GiB 会失败）。
 - **安全审查修复·续（2026-12-25）**：goja 沙箱改独立子进程 `__js-sandbox`（RLIMIT_AS 4GiB）；`serve`/`fetch` 新增 `--allow-dir` 目录白名单；
   aria2 RPC 拒绝跨站 Origin / 非回环 Host（无 secret 时）/ 非法 JSONP；扩展清单原子加载；yt-dlp/扩展拒绝 `-` 开头 URL；敏感头关键词统一匹配。
 - **安全审查修复（2026-12-25）**：后处理期间 `postProcessing` 不算终态（`Wait` 等后处理完成）；解压拒绝覆盖已有文件、拒绝 `extractDir`/分类目录的符号链接祖先、
@@ -48,7 +52,7 @@
 - **NDJSON 协议防呆**：`serve` 拒绝内联二进制负载（`data`/`content`/`bytes`/`torrent`/`torrentBase64`/`sha256Bytes`）；
   本地 `.torrent` / `.meta4` 直接用文件路径（绝对路径或 `file://` URL）传入，不把二进制塞进 JSON；协议细节见 `docs/ndjson-protocol.md`。
 - 引擎新增：`RemoveResult` / `PurgeResults` / `SetMaxConcurrent` / `SetTaskRate` / `GlobalRate`（供 RPC 层使用，NDJSON 协议不变）。
-- **安全加固（子代理审查后补）**：SFTP 主机密钥校验（`sshHostKey`/`sshKnownHosts`/`sshInsecureIgnoreHostKey`；未显式配置时默认兼容不校验，显式配置后严格校验）；ED2K 链接名在入库前校验、FTP/SFTP/HLS/DASH 派生名统一清洗；写入前 `checkNoSymlink` 拒绝符号链接；跨主机子请求（HLS 分片/密钥、DASH 分片、Metalink 镜像）不发送 Cookie/Authorization/X-SSH-Key 等敏感头，重定向最多 10 跳并跨域剥离敏感头；HLS/DASH 分片数/单分片大小/并发上限（防 OOM 与无限直播）、DASH `%0Nd` 宽度与 `S@r` 上限；ffmpeg 输出临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；状态文件 0600；连接数上限 64；NDJSON 字段/options 白名单与 URL 数量/长度上限；Metalink 文件数/镜像数上限；SSH 私钥文件仅允许普通文件且 ≤64KB。
+- **安全加固（子代理审查后补）**：SFTP 主机密钥校验（`sshHostKey`/`sshKnownHosts`/`sshInsecureIgnoreHostKey`；后续已改为默认严格校验 `~/.ssh/known_hosts`，缺失即拒绝，仅显式 `sshInsecureIgnoreHostKey` 跳过）；ED2K 链接名在入库前校验、FTP/SFTP/HLS/DASH 派生名统一清洗；写入前 `checkNoSymlink` 拒绝符号链接；跨主机子请求（HLS 分片/密钥、DASH 分片、Metalink 镜像）不发送 Cookie/Authorization/X-SSH-Key 等敏感头，重定向最多 10 跳并跨域剥离敏感头；HLS/DASH 分片数/单分片大小/并发上限（防 OOM 与无限直播）、DASH `%0Nd` 宽度与 `S@r` 上限；ffmpeg 输出临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；状态文件 0600；连接数上限 64；NDJSON 字段/options 白名单与 URL 数量/长度上限；Metalink 文件数/镜像数上限；SSH 私钥文件仅允许普通文件且 ≤64KB。
 - **速度显示平滑**：进度事件用 ~2s 滑动窗口计算速度（避免单个 250ms tick 无新字节时速度突然清零）；magnet 的手动 `btPeers` 提前到等待 metadata 之前加入（修复 magnet 无 peer 卡住）。
 - **功能优先**：SFTP 未显式配置 `sshHostKey`/`sshKnownHosts` 时默认兼容旧行为（不校验主机密钥）；显式配置才严格校验。
 - **父进程退出保护**：`serve` 在 Linux/Android 上设置 `PR_SET_PDEATHSIG(SIGKILL)`，宿主 Web 退出或被强杀时内核子进程随之退出，避免残留子进程拖住旧 Web / 容器。
@@ -234,7 +238,7 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 - **队列**：`Config.MaxConcurrent` 限制同时下载数；`Options.Priority` 数字大优先（同优先级先来先跑）
 - **代理** `Options.Proxy` / `--proxy`；**自定义请求头 / Cookie** `Options.Headers` / `--header`；`--user-agent`
 - **全局限速** `--global-rate`；任务级 `--rate`
-- **`serve` 模式**：NDJSON over stdio —— `add / pause / resume / cancel / list / limit / shutdown`，事件 `progress / state / added / ok / error`；`--resume` 启动时自动恢复
+- **`serve` 模式**：NDJSON over stdio —— `add / resolve / pause / resume / cancel / remove / list / limit / version / extensions / register / unregister / shutdown`，事件 `progress / state / added / ok / error / resolved / version`；`--resume` 启动时自动恢复
 - 每任务 HTTP 客户端按代理配置隔离；连接槽位跨任务共享
 
 ## M0 已完成

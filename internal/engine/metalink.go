@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -107,6 +108,12 @@ func (e *Engine) AddMetalink(ctx context.Context, rawURL string, opts Options) (
 		// 本地 .meta4：文件路径直接读，不走 base64/JSON
 		data, err = os.ReadFile(p)
 	} else {
+		if u, uerr := url.Parse(strings.TrimSpace(rawURL)); uerr == nil && u.Host != "" {
+			if opts.originHost == "" {
+				opts.originHost = u.Host
+				opts.originScheme = strings.ToLower(u.Scheme)
+			}
+		}
 		client := e.clientFor(opts)
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if rerr != nil {

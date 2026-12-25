@@ -27,22 +27,25 @@ type Config struct {
 	MirrorPrefixes []string // AutoMirror 的镜像前缀（如 https://gh-proxy.com/）
 	OverseasHosts  []string // AutoProxy 模式下走代理的域名后缀（空 = DefaultOverseasHosts）
 	ED2KServers    []string // 默认 ED2K 服务器列表
+	// AllowPrivateNetwork 允许访问内网/回环地址（默认 false：防止 SSRF）。
+	AllowPrivateNetwork bool
 }
 
 // Engine 是内核的入口：管理任务、事件与状态目录。
 type Engine struct {
-	mu             sync.Mutex
-	tasks          map[string]*taskState
-	stateDir       string
-	emit           func(Event)
-	globalLim      *Limiter
-	maxConcurrent  int
-	hostLimit      int
-	mirrorPrefixes []string
-	overseasHosts  []string
-	ed2kServers    []string
-	btGlobal       *rate.Limiter
-	maxTasks       int // 任务总数上限（防解析展开/批量 add 打爆内存），默认 20000
+	mu                  sync.Mutex
+	tasks               map[string]*taskState
+	stateDir            string
+	emit                func(Event)
+	globalLim           *Limiter
+	maxConcurrent       int
+	hostLimit           int
+	mirrorPrefixes      []string
+	overseasHosts       []string
+	ed2kServers         []string
+	btGlobal            *rate.Limiter
+	maxTasks            int // 任务总数上限（防解析展开/批量 add 打爆内存），默认 20000
+	allowPrivateNetwork bool
 
 	hostSemMu sync.Mutex
 	hostSems  map[string]chan struct{}
@@ -78,7 +81,8 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 	}
 	e := &Engine{tasks: map[string]*taskState{}, stateDir: stateDir, emit: emit,
 		maxConcurrent: cfg.MaxConcurrent, hostLimit: cfg.HostLimit, mirrorPrefixes: cfg.MirrorPrefixes,
-		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers}
+		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers,
+		allowPrivateNetwork: cfg.AllowPrivateNetwork}
 	if e.hostLimit <= 0 {
 		e.hostLimit = 32
 	}

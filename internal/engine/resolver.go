@@ -143,6 +143,9 @@ func looksLikeSharePage(rawURL string) bool {
 	return false
 }
 
+// LooksLikeSharePage 是 looksLikeSharePage 的导出包装（供 CLI / NDJSON resolve 返回提示用）。
+func LooksLikeSharePage(rawURL string) bool { return looksLikeSharePage(rawURL) }
+
 // shouldAutoResolve 根据 Resolver 模式判断是否需要走解析器。
 // 返回值 auto 表示「自动模式下由规则命中」，便于未安装 yt-dlp 时优雅回退直链。
 func shouldAutoResolve(rawURL string, opts Options) (needed bool, auto bool) {
@@ -829,6 +832,10 @@ func (e *Engine) AddResolved(ctx context.Context, rawURL string, opts Options) (
 	if len(items) == 0 {
 		o := opts
 		o.Resolver = "none"
+		// 标记分享页：若最终探测结果是 HTML，下载时明确报错而不是把网页当文件下
+		if looksLikeSharePage(rawURL) {
+			o.sharePageHint = true
+		}
 		t, aerr := e.Add(rawURL, o)
 		if aerr != nil {
 			return nil, aerr

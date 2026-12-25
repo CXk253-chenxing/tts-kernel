@@ -173,8 +173,11 @@ func (e *Engine) ProbeURL(ctx context.Context, rawURL string, opts Options, clie
 
 // ProbeURLWithOptions 是给 CLI（detect）用的便捷探测：内部创建 client 并调用 ProbeURL。
 func (e *Engine) ProbeURLWithOptions(ctx context.Context, rawURL string, opts Options) (*probeInfo, error) {
-	e.mu.Lock()
-	e.mu.Unlock()
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Host != "" {
+		// 顶层探测时也记录 origin：回环源允许回环，公网源后续重定向/子请求到内网会被 SSRF 拦截
+		opts.originHost = u.Host
+		opts.originScheme = strings.ToLower(u.Scheme)
+	}
 	return e.ProbeURL(ctx, rawURL, opts, e.clientFor(opts))
 }
 

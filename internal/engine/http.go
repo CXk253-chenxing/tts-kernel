@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -9,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -69,7 +73,7 @@ func hostMatchesAny(host string, suffixes []string) bool {
 	return false
 }
 
-// clientFor 为任务构造 HTTP 客户端（支持代理）；无代理时复用全局客户端。
+// clientFor 为任务构造 HTTP 客户端（支持代理、SSRF 防护）；无代理时也会克隆 transport 并挂安全拨号/重定向检查。
 // AutoProxy=true 时：境外域名走代理、境内/其它直连（按 Config.OverseasHosts，未配置用默认列表）。
 func (e *Engine) clientFor(opts Options) *http.Client {
 	// HTTPMode: "h2" 强制 HTTP/2，其它（h1 / 空 / auto）走 HTTP/1.1。
@@ -81,45 +85,75 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	case "h1", "auto":
 		useH2 = false
 	}
-	src := http1Transport
+	var base *http.Transport
 	if useH2 {
-		src = httpClient.Transport.(*http.Transport)
+		base = httpClient.Transport.(*http.Transport)
+	} else {
+		base = http1Transport
 	}
-	if opts.Proxy == "" {
-		if !useH2 {
-			return withRedirectPolicy(&http.Client{Transport: src})
+	allowPrivate := allowPrivateNetwork(e, opts)
+	// 回环源任务允许回环（及其子请求/重定向回到回环），公网源任务重定向/子请求到回环仍会被 SSRF 拦截。
+	allowLoopback := allowPrivate || originLoopback(opts.originHost)
+	proxyHost := ""
+	var proxyURL *url.URL
+	if opts.Proxy != "" {
+		if u, err := url.Parse(opts.Proxy); err == nil && u.Hostname() != "" {
+			proxyURL = u
+			proxyHost = strings.ToLower(u.Hostname())
 		}
-		return withRedirectPolicy(httpClient)
 	}
-	u, err := url.Parse(opts.Proxy)
-	if err != nil {
-		return withRedirectPolicy(&http.Client{Transport: src})
-	}
-	clone := src.Clone()
-	if opts.AutoProxy {
-		hosts := e.overseasHosts
-		if len(hosts) == 0 {
-			hosts = DefaultOverseasHosts
-		}
-		// 代理本身所在 host 永远直连，避免代理环回
-		proxyHost := strings.ToLower(u.Hostname())
-		clone.Proxy = func(req *http.Request) (*url.URL, error) {
-			if req == nil || req.URL == nil {
+
+	tr := base.Clone()
+	tr.DialContext = safeDialContext(allowPrivate, allowLoopback, proxyHost)
+	if proxyURL != nil {
+		if opts.AutoProxy {
+			hosts := e.overseasHosts
+			if len(hosts) == 0 {
+				hosts = DefaultOverseasHosts
+			}
+			tr.Proxy = func(req *http.Request) (*url.URL, error) {
+				if req == nil || req.URL == nil {
+					return nil, nil
+				}
+				host := strings.ToLower(req.URL.Hostname())
+				if host == proxyHost || hostMatchesAny(host, []string{"localhost", "127.0.0.1"}) {
+					return nil, nil
+				}
+				if hostMatchesAny(host, hosts) {
+					return proxyURL, nil
+				}
 				return nil, nil
 			}
-			host := strings.ToLower(req.URL.Hostname())
-			if host == proxyHost || hostMatchesAny(host, []string{"localhost", "127.0.0.1"}) {
-				return nil, nil
+		} else {
+			tr.Proxy = http.ProxyURL(proxyURL)
+		}
+	}
+	// 代理目标在 Proxy 函数里做 SSRF 校验（DialContext 只能看到代理服务器地址）。
+	checkProxyTarget := func(req *http.Request) error {
+		if req == nil || req.URL == nil || allowPrivate {
+			return nil
+		}
+		return checkSSRFURL(req.Context(), req.URL, allowPrivate, allowLoopback)
+	}
+	if tr.Proxy != nil {
+		origProxy := tr.Proxy
+		tr.Proxy = func(req *http.Request) (*url.URL, error) {
+			if err := checkProxyTarget(req); err != nil {
+				return nil, err
 			}
-			if hostMatchesAny(host, hosts) {
-				return u, nil
+			return origProxy(req)
+		}
+	} else {
+		// 即使没有代理也挂一个 Proxy 函数：用于在拨号前对每个请求（含重定向目标）做 SSRF 校验；
+		// 真正拨号仍由 safeDialContext 检查解析后的 IP（防 DNS 重绑定）。
+		tr.Proxy = func(req *http.Request) (*url.URL, error) {
+			if err := checkProxyTarget(req); err != nil {
+				return nil, err
 			}
 			return nil, nil
 		}
-	} else {
-		clone.Proxy = http.ProxyURL(u)
 	}
-	return withRedirectPolicy(&http.Client{Transport: clone})
+	return withRedirectPolicy(&http.Client{Transport: tr})
 }
 
 // sensitiveHeader 返回该请求头是否属于「不应发给第三方主机」的敏感头。
@@ -209,11 +243,14 @@ var http1Transport = func() *http.Transport {
 }()
 
 type probeInfo struct {
-	Total         int64
-	SupportsRange bool
-	ETag          string
-	LastModified  string
-	FileName      string
+	Total           int64
+	SupportsRange   bool
+	ETag            string
+	LastModified    string
+	FileName        string
+	ContentType     string
+	ContentEncoding string
+	IsHTML          bool
 }
 
 type httpStatusError struct {
@@ -292,9 +329,11 @@ func (e *Engine) probe(ctx context.Context, rawURL string, opts Options, client 
 	}
 	defer resp.Body.Close()
 	info := &probeInfo{
-		ETag:         resp.Header.Get("ETag"),
-		LastModified: resp.Header.Get("Last-Modified"),
-		FileName:     filenameFromDisposition(resp.Header.Get("Content-Disposition")),
+		ETag:            resp.Header.Get("ETag"),
+		LastModified:    resp.Header.Get("Last-Modified"),
+		FileName:        filenameFromDisposition(resp.Header.Get("Content-Disposition")),
+		ContentType:     strings.TrimSpace(resp.Header.Get("Content-Type")),
+		ContentEncoding: strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))),
 	}
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
@@ -304,6 +343,10 @@ func (e *Engine) probe(ctx context.Context, rawURL string, opts Options, client 
 		}
 		info.SupportsRange = true
 		info.Total = total
+		if info.ContentEncoding == "gzip" || info.ContentEncoding == "x-gzip" {
+			// Range 与 Content-Encoding 同时出现时无法按段解压：强制走单流，整体解压
+			info.SupportsRange = false
+		}
 	case resp.StatusCode == http.StatusOK:
 		info.SupportsRange = false
 		info.Total = resp.ContentLength
@@ -314,7 +357,125 @@ func (e *Engine) probe(ctx context.Context, rawURL string, opts Options, client 
 	default:
 		return nil, &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
+		// 读少量前缀用于 HTML 判定（不会读完大文件；后续会关闭 body）
+		prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		prefix = decodeHTMLPrefix(prefix, info.ContentEncoding)
+		info.IsHTML = isHTMLResponse(info.ContentType, prefix)
+		if !info.IsHTML && isHTMLContentType(info.ContentType) {
+			// Range 只拿到 1 字节（如 206 bytes 0-0）时无法嗅探 HTML 结构：再发一个无 Range 的请求读前 512 字节，
+			// 避免“Content-Type: text/html 且支持 Range 的分享页”绕过检测；被标成 text/html 的普通文件（如 .txt）仍不误伤。
+			if p2, enc2, ok := e.sniffHTMLPrefix(ctx, rawURL, opts, client); ok {
+				info.IsHTML = isHTMLResponse(info.ContentType, decodeHTMLPrefix(p2, enc2))
+			} else if resp.StatusCode == http.StatusPartialContent {
+				// 二次嗅探失败且原始响应是 Range 206：按 Content-Type 信任（通常是 HTML 页面）
+				info.IsHTML = true
+			}
+		}
+	}
 	return info, nil
+}
+
+// isHTMLContentType 判断 Content-Type 是否声明为 HTML。
+func isHTMLContentType(contentType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = strings.TrimSpace(ct[:i])
+	}
+	return ct == "text/html" || ct == "application/xhtml+xml" || ct == "application/xhtml"
+}
+
+// sniffHTMLPrefix 无 Range 地 GET 一次，读前 512 字节用于判断 HTML（失败返回 ok=false）。
+func (e *Engine) sniffHTMLPrefix(ctx context.Context, rawURL string, opts Options, client *http.Client) ([]byte, string, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", false
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	applyHeaders(req, opts)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return nil, "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if err != nil {
+		return nil, "", false
+	}
+	return data, strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))), true
+}
+
+// decodeHTMLPrefix 把 gzip/x-gzip 压缩的嗅探前缀解压成明文（前缀可能不完整；能解多少解多少）。
+func decodeHTMLPrefix(prefix []byte, encoding string) []byte {
+	encoding = strings.ToLower(strings.TrimSpace(encoding))
+	if encoding != "gzip" && encoding != "x-gzip" {
+		return prefix
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(prefix))
+	if err != nil {
+		return prefix
+	}
+	defer gz.Close()
+	out, _ := io.ReadAll(io.LimitReader(gz, 512))
+	if len(out) == 0 {
+		return prefix
+	}
+	return out
+}
+
+// isHTMLResponse 判断响应是否为网页 HTML（Content-Type 或前缀特征）。
+func isHTMLResponse(contentType string, prefix []byte) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = strings.TrimSpace(ct[:i])
+	}
+	p := bytes.ToLower(bytes.TrimSpace(prefix))
+	if len(p) > 512 {
+		p = p[:512]
+	}
+	p = bytes.TrimPrefix(p, []byte{0xef, 0xbb, 0xbf})
+	p = bytes.TrimSpace(p)
+	// 先按内容特征判断：即使服务器把 HTML 标成 application/octet-stream 也能识别
+	if bytes.HasPrefix(p, []byte("<!doctype html")) || bytes.HasPrefix(p, []byte("<html")) ||
+		bytes.HasPrefix(p, []byte("<head")) || bytes.HasPrefix(p, []byte("<body")) ||
+		bytes.HasPrefix(p, []byte("<title")) || bytes.HasPrefix(p, []byte("<meta")) ||
+		bytes.Contains(p, []byte("<a ")) || bytes.Contains(p, []byte("<a>")) ||
+		bytes.Contains(p, []byte("<div")) || bytes.Contains(p, []byte("<form")) {
+		return true
+	}
+	// 没有可嗅探内容（例如 Range 只返回 1 字节）时退回看 Content-Type；
+	// 有内容但不是 HTML 结构时，不因服务器错误的 Content-Type 误伤真实文件（如 .txt 被标成 text/html）。
+	if len(p) == 0 {
+		return isHTMLContentType(ct)
+	}
+	return false
+}
+
+// urlHasHTMLExtension 判断 URL 路径是否显式是网页文件。
+func urlHasHTMLExtension(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(path.Ext(u.Path)) {
+	case ".html", ".htm", ".xhtml", ".shtml":
+		return true
+	}
+	return false
+}
+
+// checkHTMLResponse 防止把分享页/错误页 HTML 当作下载文件（除非明确允许或 URL 本身就是 .html）。
+func (e *Engine) checkHTMLResponse(taskURL, primaryURL string, opts Options, info *probeInfo) error {
+	if info == nil || !info.IsHTML || opts.AllowHTML || urlHasHTMLExtension(primaryURL) || urlHasHTMLExtension(taskURL) {
+		return nil
+	}
+	if opts.sharePageHint || looksLikeSharePage(taskURL) || looksLikeSharePage(primaryURL) {
+		return fmt.Errorf("这是分享页面返回的 HTML，不是可下载文件：需要 yt-dlp 或解析脚本才能解析直链（请安装 yt-dlp，或设置 resolver=js/command 并提供解析脚本）；已拒绝把网页当文件下载")
+	}
+	return fmt.Errorf("URL 返回 HTML 页面（Content-Type=%s）而不是文件；已拒绝把网页当文件下载（如确实需要下载网页，请使用 .html/.htm 链接或设置 allowHTML=true）", info.ContentType)
 }
 
 func parseRetryAfter(v string) time.Duration {
@@ -332,29 +493,140 @@ func parseRetryAfter(v string) time.Duration {
 	return 0
 }
 
+// filenameFromDisposition 解析 Content-Disposition 的文件名：
+//   - 支持 RFC 5987 的 filename*=charset'lang'percent-encoded（UTF-8 / ISO-8859-1 等）；
+//   - 支持 filename="..." 中的 MIME encoded-word（=?UTF-8?B?...?= / =?UTF-8?Q?...?=）；
+//   - 普通 filename="..." 原样取用并清洗。
 func filenameFromDisposition(v string) string {
 	if v == "" {
 		return ""
 	}
-	// filename*=UTF-8''xxx 优先
-	for _, part := range strings.Split(v, ";") {
-		part = strings.TrimSpace(part)
-		if strings.HasPrefix(strings.ToLower(part), "filename*=") {
-			val := strings.Trim(part[len("filename*="):], `"' `)
-			if i := strings.Index(val, "''"); i >= 0 {
-				if u, err := url.PathUnescape(val[i+2:]); err == nil {
-					return sanitizeName(u)
-				}
-			}
+	parts := splitHeaderParams(v)
+	// filename* 优先（RFC 5987/6266）
+	for _, part := range parts {
+		low := strings.ToLower(part)
+		if !strings.HasPrefix(low, "filename*=") {
+			continue
+		}
+		val := strings.TrimSpace(part[len("filename*="):])
+		val = strings.Trim(val, `"`)
+		if name := decodeRFC5987(val); name != "" {
+			return sanitizeName(name)
 		}
 	}
-	for _, part := range strings.Split(v, ";") {
-		part = strings.TrimSpace(part)
-		if strings.HasPrefix(strings.ToLower(part), "filename=") {
-			return sanitizeName(strings.Trim(part[len("filename="):], `" `))
+	for _, part := range parts {
+		low := strings.ToLower(part)
+		if !strings.HasPrefix(low, "filename=") {
+			continue
 		}
+		val := strings.TrimSpace(part[len("filename="):])
+		val = strings.Trim(val, `"`)
+		if strings.Contains(val, "=?") {
+			val = decodeMIMEWord(val)
+		}
+		return sanitizeName(val)
 	}
 	return ""
+}
+
+// splitHeaderParams 按分号拆分 header 参数，忽略引号内的分号。
+func splitHeaderParams(v string) []string {
+	var out []string
+	var b strings.Builder
+	inQuote := false
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c == '"' {
+			inQuote = !inQuote
+			b.WriteByte(c)
+			continue
+		}
+		if c == ';' && !inQuote {
+			out = append(out, strings.TrimSpace(b.String()))
+			b.Reset()
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if strings.TrimSpace(b.String()) != "" {
+		out = append(out, strings.TrimSpace(b.String()))
+	}
+	return out
+}
+
+// decodeRFC5987 解析 charset'lang'percent-encoded 形式的文件名。
+func decodeRFC5987(val string) string {
+	val = strings.TrimSpace(val)
+	charset := "utf-8"
+	if i := strings.Index(val, "'"); i >= 0 {
+		charset = strings.ToLower(strings.TrimSpace(val[:i]))
+		rest := val[i+1:]
+		if j := strings.Index(rest, "'"); j >= 0 {
+			val = rest[j+1:]
+		} else {
+			val = rest
+		}
+	}
+	decoded, err := url.PathUnescape(val)
+	if err != nil {
+		decoded = val
+	}
+	return decodeCharsetBytes([]byte(decoded), charset)
+}
+
+// decodeCharsetBytes 把按指定字符集编码的字节转成 UTF-8（只覆盖常见字符集，未知按 UTF-8）。
+func decodeCharsetBytes(raw []byte, charset string) string {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "", "utf-8", "utf8":
+		return string(raw)
+	case "iso-8859-1", "iso8859-1", "latin1", "latin-1":
+		var b strings.Builder
+		for _, c := range raw {
+			b.WriteRune(rune(c))
+		}
+		return b.String()
+	case "windows-1252", "cp1252":
+		var b strings.Builder
+		for _, c := range raw {
+			b.WriteRune(cp1252Rune(c))
+		}
+		return b.String()
+	case "us-ascii", "ascii":
+		return string(raw)
+	default:
+		return string(raw)
+	}
+}
+
+// cp1252Rune 处理 windows-1252 0x80-0x9F 与 latin1 的差异（其它字节等同 latin1）。
+func cp1252Rune(c byte) rune {
+	if c >= 0x80 && c <= 0x9F {
+		table := [32]rune{
+			0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+			0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+			0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+			0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+		}
+		return table[c-0x80]
+	}
+	return rune(c)
+}
+
+// decodeMIMEWord 解码 MIME encoded-word（=?UTF-8?B?...?= 等）。
+func decodeMIMEWord(s string) string {
+	dec := &mime.WordDecoder{
+		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+			raw, err := io.ReadAll(input)
+			if err != nil {
+				return nil, err
+			}
+			return strings.NewReader(decodeCharsetBytes(raw, charset)), nil
+		},
+	}
+	if out, err := dec.DecodeHeader(s); err == nil {
+		return out
+	}
+	return s
 }
 
 var windowsReservedNames = map[string]bool{
@@ -603,6 +875,10 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	mirrors := make([]string, 0, len(validMirrors))
 	for _, v := range validMirrors {
 		mirrors = append(mirrors, v.url)
+	}
+	// 分享页/错误页 HTML 不能当文件下（必须解析出直链或显式允许）
+	if err := e.checkHTMLResponse(t.URL, primaryURL, opts, info); err != nil {
+		return err
 	}
 
 	ts.mu.Lock()
@@ -1231,7 +1507,25 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 	if resp.StatusCode != http.StatusOK {
 		return &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
-	if resp.ContentLength > 0 {
+	// 单流下载遇到 Content-Encoding: gzip（服务器无视 Accept-Encoding: identity）时要解压；
+	// 此时 Content-Length 是压缩后长度，不能拿来做“下载完成”大小校验，进度/总大小以解压后为准。
+	body := io.Reader(resp.Body)
+	compressed := false
+	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	case "gzip", "x-gzip":
+		gz, gzerr := gzip.NewReader(resp.Body)
+		if gzerr != nil {
+			return retryable("解压 gzip 响应失败: %v", gzerr)
+		}
+		defer gz.Close()
+		body = gz
+		compressed = true
+	}
+	if compressed {
+		ts.mu.Lock()
+		ts.task.Total = 0
+		ts.mu.Unlock()
+	} else if resp.ContentLength > 0 {
 		ts.mu.Lock()
 		ts.task.Total = resp.ContentLength
 		ts.mu.Unlock()
@@ -1239,7 +1533,7 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 	buf := make([]byte, 64*1024)
 	pos := int64(0)
 	for {
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := body.Read(buf)
 		if n > 0 {
 			if err := e.throttle(ctx, ts, int64(n)); err != nil {
 				return err
@@ -1260,12 +1554,13 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 		}
 	}
 	ts.mu.Lock()
-	if ts.task.Total == 0 {
+	if ts.task.Total == 0 || compressed {
 		ts.task.Total = pos
 	}
+	total := ts.task.Total
 	ts.mu.Unlock()
-	if ts.task.Total > 0 && pos != ts.task.Total {
-		return retryable("incomplete: got %d want %d", pos, ts.task.Total)
+	if total > 0 && pos != total {
+		return retryable("incomplete: got %d want %d", pos, total)
 	}
 	return nil
 }
