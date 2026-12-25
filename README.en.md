@@ -35,7 +35,19 @@
 - **aria2 JSON-RPC compatibility (`rpc`)**: a separate subcommand exposing HTTP `/jsonrpc` (default `127.0.0.1:6800`),
   implementing common aria2 methods (addUri/addTorrent/addMetalink/tellStatus/tellActive/tellWaiting/tellStopped/
   pause/unpause/remove/getGlobalStat/changeGlobalOption/system.multicall, etc.); `serve` never starts this HTTP layer.
-- **CLI**: `fetch | serve | rpc | detect | resolve | protocols | version`.
+- **MCP stdio server (`mcp`, new)**: `tts-kernel mcp` speaks JSON-RPC 2.0 over stdio (`initialize`, `tools/list`,
+  `tools/call`; tools `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`, plus `chunk_download*`
+  aliases). It is independent from the plugin's NDJSON `serve` channel; plugins keep using `serve`.
+- **Security defaults (new)**: SSRF guard rejects private/loopback/link-local/cloud-metadata/CGNAT targets (including
+  redirects, HLS/DASH segments and Metalink mirrors; dialing uses the resolved IP against DNS rebinding); opt in with
+  `--allow-private`/`allowPrivateNetwork` (loopback-origin tasks allow loopback). Share-page/error-page HTML is rejected
+  by default (`allowHTML` or `.html/.htm` links opt in; Range 206 and gzip HTML are sniffed). `Content-Disposition`
+  supports `filename*=ISO-8859-1''...` and MIME encoded-words; single-stream gzip responses are decompressed;
+  `--allow-dir` fails closed when explicitly configured but empty/invalid; NDJSON `version` op reports `api`/`minPlugin`.
+- **Android**: platform/asset mapping includes `tts-kernel-android-*`; CGO/bionic binaries; the goja sandbox sets
+  `RLIMIT_AS` from the current `VmSize` on Android (the binary reserves ~12 GB virtual address space at startup).
+- **Next release notes draft**: `docs/release-notes-next.md` (prepared locally; not pushed/tagged; branch merge left until release).
+- **CLI**: `fetch | serve | rpc | mcp | detect | resolve | protocols | version`.
 
 ## Build and run
 

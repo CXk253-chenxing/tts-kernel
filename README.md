@@ -11,6 +11,9 @@
 
 ## v0.6.0 变更
 
+- **MCP stdio 服务（2026-12-26）**：`tts-kernel mcp` 提供 MCP（JSON-RPC 2.0 over stdio），`initialize` / `tools/list` / `tools/call`；
+  工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`（兼容 `chunk_download*` 别名）；
+  与插件使用的 NDJSON `serve` 完全独立，插件访问不变。详见 `docs/mcp.md`。
 - **Resolver 解析接口（2026-12-24）**：`resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）+ `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`，
   JS 解析脚本默认由内置 **goja** 沙箱执行（不需要外部 Node.js；严格沙箱：仅 `console` 与极简 `process.argv`/`process.env.TTS_RESOLVER_URL`，无 require/fs/网络/定时器，带超时与输出上限）；
   `jsRuntime`（`auto`/`goja`/`node`）与 `nodePath` 可选，脚本需要 Node API 时回退外部 node，没有 node 时返回 `NEED_NODE:` 提示；
@@ -238,6 +241,7 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 - **队列**：`Config.MaxConcurrent` 限制同时下载数；`Options.Priority` 数字大优先（同优先级先来先跑）
 - **代理** `Options.Proxy` / `--proxy`；**自定义请求头 / Cookie** `Options.Headers` / `--header`；`--user-agent`
 - **全局限速** `--global-rate`；任务级 `--rate`
+- **下一版发布说明草稿**：`docs/release-notes-next.md`（本地准备，未推送/未打 tag；分支合并留到发布时）。
 - **MCP 模式**：`tts-kernel mcp` 提供 MCP stdio 服务（`initialize` / `tools/list` / `tools/call`；工具 `download`/`status`/`wait`/`control`/`probe`/`resolve`/`bt`/`verify`/`extensions`/`protocols`，含 `chunk_download*` 别名）；与 `serve` 完全独立，插件访问保持原样。详见 `docs/mcp.md`。
 - **`serve` 模式**：NDJSON over stdio —— `add / resolve / pause / resume / cancel / remove / list / limit / version / extensions / register / unregister / shutdown`，事件 `progress / state / added / ok / error / resolved / version`；`--resume` 启动时自动恢复
 - 每任务 HTTP 客户端按代理配置隔离；连接槽位跨任务共享
