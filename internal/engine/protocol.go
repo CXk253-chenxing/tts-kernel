@@ -171,6 +171,32 @@ func (e *Engine) ProbeURL(ctx context.Context, rawURL string, opts Options, clie
 	}
 }
 
+// ProbeSummary 是给 MCP 等外部接口用的导出探测摘要（probeInfo 本身不导出）。
+type ProbeSummary struct {
+	Protocol      Protocol `json:"protocol"`
+	Total         int64    `json:"total"`
+	SupportsRange bool     `json:"supportsRange"`
+	ETag          string   `json:"etag,omitempty"`
+	LastModified  string   `json:"lastModified,omitempty"`
+	FileName      string   `json:"fileName,omitempty"`
+	ContentType   string   `json:"contentType,omitempty"`
+	IsHTML        bool     `json:"isHTML,omitempty"`
+}
+
+// ProbeSummary 探测 URL（HTTP 大小/Range/ETag/文件名/是否 HTML；其它协议返回协议与文件名）。
+func (e *Engine) ProbeSummary(ctx context.Context, rawURL string, opts Options) (*ProbeSummary, error) {
+	info, err := e.ProbeURLWithOptions(ctx, rawURL, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := &ProbeSummary{Protocol: DetectProtocol(rawURL)}
+	if info != nil {
+		out.Total, out.SupportsRange, out.ETag, out.LastModified = info.Total, info.SupportsRange, info.ETag, info.LastModified
+		out.FileName, out.ContentType, out.IsHTML = info.FileName, info.ContentType, info.IsHTML
+	}
+	return out, nil
+}
+
 // ProbeURLWithOptions 是给 CLI（detect）用的便捷探测：内部创建 client 并调用 ProbeURL。
 func (e *Engine) ProbeURLWithOptions(ctx context.Context, rawURL string, opts Options) (*probeInfo, error) {
 	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Host != "" {

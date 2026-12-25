@@ -31,6 +31,7 @@ func usage() {
 用法：
   tts-kernel fetch <url> [选项]     下载一个直链
   tts-kernel serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件；插件使用，不启用 aria2 RPC）
+  tts-kernel mcp [选项]              MCP stdio 服务（JSON-RPC 2.0；与 serve/NDJSON 独立，插件访问不变）
   tts-kernel rpc [选项]              aria2 JSON-RPC 兼容层（HTTP /jsonrpc；与 NDJSON 模式互不干扰，独立进程）
   tts-kernel detect <url>            协议探测（打印 JSON：协议/大小/Range/ETag/文件名）
   tts-kernel resolve <url> [选项]    只解析（yt-dlp / JS 脚本 / 自定义命令 / FTP 目录树 / 网页递归），打印解析出的直链列表
@@ -100,6 +101,8 @@ func main() {
 		os.Exit(cmdFetch(os.Args[2:]))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
+	case "mcp":
+		os.Exit(cmdMCP(os.Args[2:]))
 	case "rpc":
 		os.Exit(cmdRPC(os.Args[2:]))
 	case "detect":

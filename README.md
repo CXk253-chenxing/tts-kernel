@@ -80,7 +80,7 @@
 - **校验**：md5 / sha1 / sha256 / sha512（裸 hex / `algo:hex` / SRI base64）
 - **代理**：手动 `proxy`；`autoProxy` 境外走代理、境内直连；自定义 headers / UA / Cookie
 - **队列 + 优先级 + 批量 add**；`--resume` 启动恢复
-- **CLI**：`fetch | serve | rpc | detect | resolve | protocols | version`
+- **CLI**：`fetch | serve | rpc | mcp | detect | resolve | protocols | version`
 
 ## 构建 / 运行
 
@@ -238,6 +238,7 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 - **队列**：`Config.MaxConcurrent` 限制同时下载数；`Options.Priority` 数字大优先（同优先级先来先跑）
 - **代理** `Options.Proxy` / `--proxy`；**自定义请求头 / Cookie** `Options.Headers` / `--header`；`--user-agent`
 - **全局限速** `--global-rate`；任务级 `--rate`
+- **MCP 模式**：`tts-kernel mcp` 提供 MCP stdio 服务（`initialize` / `tools/list` / `tools/call`；工具 `download`/`status`/`wait`/`control`/`probe`/`resolve`/`bt`/`verify`/`extensions`/`protocols`，含 `chunk_download*` 别名）；与 `serve` 完全独立，插件访问保持原样。详见 `docs/mcp.md`。
 - **`serve` 模式**：NDJSON over stdio —— `add / resolve / pause / resume / cancel / remove / list / limit / version / extensions / register / unregister / shutdown`，事件 `progress / state / added / ok / error / resolved / version`；`--resume` 启动时自动恢复
 - 每任务 HTTP 客户端按代理配置隔离；连接槽位跨任务共享
 

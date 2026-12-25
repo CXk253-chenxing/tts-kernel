@@ -156,6 +156,9 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	return withRedirectPolicy(&http.Client{Transport: tr})
 }
 
+// IsSensitiveHeader 供外部接口（MCP 等）判断/脱敏请求头名。
+func IsSensitiveHeader(name string) bool { return sensitiveHeader(strings.ToLower(name)) }
+
 // sensitiveHeader 返回该请求头是否属于「不应发给第三方主机」的敏感头。
 func sensitiveHeader(lk string) bool {
 	// 统一规则：头名里出现凭据类关键词就视为敏感（覆盖各厂商自定义头，不依赖固定清单）

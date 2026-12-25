@@ -96,6 +96,30 @@ func hashFileAlgo(path, algo string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// VerifyResult 是本地文件校验结果（给 MCP verify 工具用）。
+type VerifyResult struct {
+	Algorithm string `json:"algorithm"`
+	Expected  string `json:"expected"`
+	Actual    string `json:"actual"`
+	OK        bool   `json:"ok"`
+}
+
+// VerifyFile 按 checksum（裸 hex / algo:hex / SRI）校验本地文件，返回算法/期望/实际值。
+func VerifyFile(path, checksum string) (*VerifyResult, error) {
+	spec, err := parseChecksum(checksum)
+	if err != nil {
+		return nil, err
+	}
+	if spec == nil {
+		return nil, fmt.Errorf("checksum is required")
+	}
+	actual, err := hashFileAlgo(path, spec.algo)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifyResult{Algorithm: spec.algo, Expected: spec.value, Actual: actual, OK: strings.EqualFold(actual, spec.value)}, nil
+}
+
 // verifyChecksum 校验文件；(spec 为 nil 表示不需要校验)。
 func verifyChecksum(path string, spec *checksumSpec) error {
 	if spec == nil {
