@@ -39,8 +39,9 @@
   终态顺序改为「落盘 → 广播 state 事件 → 再 close(doneCh)」（CLI `--json` 不再丢终态事件）；
   `serve` 的 `add`/`resolve`/`remove` 改为 goroutine 并发处理（长操作在途时 list/pause/cancel 仍立即响应，回执按 `rid` 匹配）；
   `armParentDeathSignal` 增加 `getppid()` 微窗口检查并用 `runtime.LockOSThread` 固定设置 PDEATHSIG 的线程（父进程退出/被强杀时不留下孤儿内核进程，避免拖住 Web 重启/容器退出）。
-- **内置纯 Go DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），用 `mp4ff` 把分离 fMP4 视频/音频轨重组为单文件；
-  `auto` 先纯 Go、失败回退外部 ffmpeg、再保留分离轨——不再强制依赖外部 ffmpeg。
+- **内置纯 Go + Rust 流式 DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
+  `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），
+  找不到/不支持的编码再回退纯 Go `mp4ff`、最后回退外部 ffmpeg；`purego` 只用纯 Go；不再强制依赖外部 ffmpeg。
 - **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；
   `BTTaskInfo`（tracker/peer/分片/流量/分享率/做种状态）与 NDJSON `btstats` op（`detail=true` 附 peer/分片明细）。
 - **FTP 目录树 / FTPES / 递归下载**：`recursive`、`maxDepth`、`maxFiles`、`includePattern`/`excludePattern`；FTP 目录树保留相对子目录；

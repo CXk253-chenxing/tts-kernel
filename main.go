@@ -78,7 +78,7 @@ func usage() {
   --include / --exclude 文件通配过滤（可重复）
   --ftps-insecure      FTPS/FTPES 跳过证书校验（自签证书）
   --github-mirror <前缀> GitHub 下载镜像前缀（可重复）；--github-mirror-auto 自动加公共镜像
-  --mux-mode <模式>    DASH 音视频合并：auto(默认，内置纯 Go 优先) | purego | ffmpeg | none
+  --mux-mode <模式>    DASH 音视频合并：auto(默认，Rust 流式优先→纯 Go→ffmpeg) | purego | ffmpeg | none
   --extension <文件>   加载扩展清单（JSON，可重复；生态扩展注册通道）
   --auto-extract       下载完成后自动解压（zip/7z/rar/tar*）；--extract-dir 指定子目录；--extract-delete 删原包
   --category <目录>    下载到分类子目录；--auto-classify 按扩展名自动分类（Images/Videos/...）
@@ -189,7 +189,7 @@ func cmdFetch(args []string) int {
 	fs.Var(&webhookFlag, "webhook", "webhook URL on completion (repeatable)")
 	githubMirror := fs.String("github-mirror", "", "GitHub download mirror prefix")
 	githubMirrorAuto := fs.Bool("github-mirror-auto", false, "add built-in GitHub mirrors")
-	muxMode := fs.String("mux-mode", "", "DASH mux: auto|purego|ffmpeg|none")
+	muxMode := fs.String("mux-mode", "", "DASH mux: auto(Rust streaming -> pure Go -> ffmpeg)|purego|ffmpeg|none")
 	extensionFlag := mirrorFlag{}
 	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
 	fetchAllowDirs := mirrorFlag{}

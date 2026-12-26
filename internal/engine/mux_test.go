@@ -185,3 +185,32 @@ func TestMuxDASHPureGo_ErrorsAndCancel(t *testing.T) {
 		t.Fatal("已取消 ctx 应返回 error")
 	}
 }
+
+func TestMuxDASHRust_FFmpegDecode(t *testing.T) {
+	if findRustTool() == "" {
+		t.Skip("未找到 dsh-dl-rs（可设置 TTS_RUST_TOOL）")
+	}
+	vTmp, aTmp := generateDASHConcatFiles(t)
+	out := filepath.Join(t.TempDir(), "merged-rust.mp4")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := MuxDASHRust(ctx, vTmp, aTmp, out); err != nil {
+		t.Fatalf("MuxDASHRust 失败: %v", err)
+	}
+	fi, err := os.Stat(out)
+	if err != nil || fi.Size() == 0 {
+		t.Fatalf("输出文件无效: %v size=%v", err, fi)
+	}
+	runFFmpegForTest(t, "-v", "error", "-i", out, "-f", "null", "-")
+	if fp, lerr := exec.LookPath("ffprobe"); lerr == nil {
+		cmd := exec.Command(fp, "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", out)
+		b, perr := cmd.CombinedOutput()
+		if perr != nil {
+			t.Fatalf("ffprobe 失败: %v %s", perr, b)
+		}
+		types := strings.Fields(string(b))
+		if len(types) != 2 {
+			t.Fatalf("stream 类型不符合预期: %v", types)
+		}
+	}
+}

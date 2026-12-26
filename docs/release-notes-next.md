@@ -12,7 +12,7 @@
 - 扩展/功能注册通道：`extensions`/`register`/`unregister`、scheme resolver、`download.completed|failed` hooks、`--extension`/`TTS_EXTENSIONS`。
 - 下载后处理：`autoExtract`、`extractDir`/`extractDelete`、`category`/`autoClassify`、`postScript`、`webhooks`。
 - BT 增强：自定义 tracker、tracker 订阅、`autoSeed`/`seedOnly`、`btstats`。
-- FTP 目录树 + FTPES；GitHub 镜像；纯 Go DASH A/V muxer。
+- FTP 目录树 + FTPES；GitHub 镜像；DASH A/V muxer：Rust `dsh-dl-rs mux` 流式优先（只存 sample 元数据，逐 sample 读写，降低峰值内存），回退纯 Go `mp4ff`/ffmpeg。
 - **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0；`initialize`/`tools/list`/`tools/call`；工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`，兼容 `chunk_download*` 别名）。
 - NDJSON `version` op（版本/协议 API 握手）。
 

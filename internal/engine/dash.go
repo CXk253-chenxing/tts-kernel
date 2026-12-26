@@ -629,6 +629,21 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 			return err
 		}
 		var mergeErr error
+		// auto 优先用 Rust 流式 muxer（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析）；
+		// 找不到 dsh-dl-rs 或遇到不支持的编码时回退纯 Go，再回退 ffmpeg。
+		if mode == "auto" {
+			_ = os.Remove(introTmp)
+			if err := MuxDASHRust(ctx, vPath, aPath, introTmp); err == nil {
+				if rerr := os.Rename(introTmp, intro); rerr == nil {
+					return finishMuxedDASH(ts, opts, intro, baseNoExt)
+				} else {
+					mergeErr = fmt.Errorf("Rust mux 重命名失败: %w", rerr)
+				}
+			} else {
+				mergeErr = err
+			}
+			_ = os.Remove(introTmp)
+		}
 		if mode == "auto" || mode == "purego" {
 			_ = os.Remove(introTmp)
 			if err := MuxDASHPureGo(ctx, vPath, aPath, introTmp); err == nil {
