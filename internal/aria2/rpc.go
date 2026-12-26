@@ -1,9 +1,12 @@
-// Package aria2 提供 aria2 JSON-RPC 兼容层（独立 HTTP 服务，与 NDJSON over stdio 互不干扰）。
+// Package aria2 提供 aria2 JSON-RPC 兼容层（HTTP 服务，与 NDJSON over stdio 互不干扰）。
 //
-// 设计约束：
-//   - NDJSON over stdio（tts-kernel serve）是插件用的控制面协议，保持原样、绝不启动本层；
-//   - 本层只在 `tts-kernel rpc` 子命令里启动，监听 HTTP（默认 127.0.0.1:6800，路径 /jsonrpc）；
-//   - 目的是兼容 aria2 客户端生态（AriaNg 等），不做额外安全防护（按需求）。
+// 启动方式：
+//   - `tts-kernel rpc` 独立进程；
+//   - `tts-kernel mcp` 的 rpc 工具（别名 aria2 / chunk_download_rpc）；
+//   - `tts-kernel serve` 的 rpc-start / rpc-status / rpc-stop op（插件 chunk_download_rpc）。
+//
+// 默认监听 127.0.0.1:6800（路径 /jsonrpc）；MCP/NDJSON 入口对非回环监听强制要求 secret。
+// 安全加固：只允许回环 Origin、非回环 Host 且无 secret 时拒绝、JSONP 回调名校验、CORS 不再 *。
 package aria2
 
 import (
