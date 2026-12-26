@@ -47,12 +47,25 @@ func TestSettingsDefaultsAndPersistence(t *testing.T) {
 	if err := eng.SetSetting("autoProxy", true); err != nil {
 		t.Fatal(err)
 	}
+	if err := eng.SetSetting("fsync", false); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]any{
+		"autoExtract": true, "autoClassify": true, "autoSeed": true, "btUpload": true,
+		"ftpsInsecure": true, "autoMirror": true, "githubMirror": "https://gh-proxy.com/", "category": "Videos",
+	} {
+		if err := eng.SetSetting(k, v); err != nil {
+			t.Fatalf("SetSetting(%s): %v", k, err)
+		}
+	}
 
 	// 全局默认填充到新任务 Options；任务显式给出的值优先
 	opts := eng.applyDefaultOptions(Options{})
 	if opts.Connections != 6 || opts.MinSegmentSize != 131072 || opts.HTTPMode != "h2" || opts.MuxMode != "none" ||
 		opts.Resolver != "none" || opts.JSRuntime != "node" || !opts.VerifyResume || !opts.AllowHTML ||
-		!opts.GithubMirrorAuto || opts.Proxy != "http://127.0.0.1:8888" || !opts.AutoProxy {
+		!opts.GithubMirrorAuto || opts.Proxy != "http://127.0.0.1:8888" || !opts.AutoProxy ||
+		!opts.AutoExtract || !opts.AutoClassify || !opts.AutoSeed || !opts.BTUpload || !opts.FTPSInsecure ||
+		!opts.AutoMirror || opts.GithubMirror != "https://gh-proxy.com/" || opts.Category != "Videos" {
 		t.Fatalf("默认值未应用到 Options: %+v", opts)
 	}
 	explicit := eng.applyDefaultOptions(Options{Connections: 3, HTTPMode: "h1", Proxy: "http://127.0.0.1:9999"})
@@ -66,8 +79,11 @@ func TestSettingsDefaultsAndPersistence(t *testing.T) {
 	if eff["connections"] != 6 || eff["minSegmentSize"] != int64(131072) || eff["httpMode"] != "h2" ||
 		eff["muxMode"] != "none" || eff["resolver"] != "none" || eff["jsRuntime"] != "node" ||
 		eff["allowHTML"] != true || eff["verifyResume"] != true || eff["githubMirrorAuto"] != true ||
-		eff["autoProxy"] != true || eff["proxy"] != "http://127.0.0.1:8888" {
+		eff["autoProxy"] != true || eff["proxy"] != "http://127.0.0.1:8888" || eff["fsync"] != false {
 		t.Fatalf("持久化设置未生效: %+v", eff)
+	}
+	if err := eng2.UnsetSetting("fsync"); err != nil {
+		t.Fatal(err)
 	}
 	if err := eng2.UnsetSetting("connections"); err != nil {
 		t.Fatal(err)

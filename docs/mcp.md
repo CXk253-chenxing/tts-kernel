@@ -75,6 +75,15 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `jsRuntime` | `auto`/`goja`/`node` | 新任务默认 JS 解析运行环境 |
 | `githubMirrorAuto` | bool | 新任务默认附加内置 GitHub 镜像候选 |
 | `verifyResume` | bool | 新任务默认续传时按段 SHA-256 校验 |
+| `fsync` | bool | 完成时对最终文件执行 fsync（默认 true；false 省一次全量刷盘，断电有丢数据风险） |
+| `autoExtract` | bool | 新任务默认下载完成后自动解压（zip/7z/rar/tar*） |
+| `autoClassify` | bool | 新任务默认按扩展名自动分类 |
+| `autoSeed` | bool | 新任务默认完成后转后台做种 |
+| `btUpload` | bool | BT 下载期间允许上传（互惠；默认 false 纯下载） |
+| `ftpsInsecure` | bool | FTPS/FTPES 默认跳过证书校验（不推荐） |
+| `autoMirror` | bool | 新任务默认自动生成镜像候选 |
+| `githubMirror` | string | 新任务默认 GitHub 镜像前缀 |
+| `category` | string | 新任务默认分类子目录 |
 
 示例：
 

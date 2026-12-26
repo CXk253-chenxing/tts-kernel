@@ -41,7 +41,7 @@
   `armParentDeathSignal` 增加 `getppid()` 微窗口检查并用 `runtime.LockOSThread` 固定设置 PDEATHSIG 的线程（父进程退出/被强杀时不留下孤儿内核进程，避免拖住 Web 重启/容器退出）。
 - **HTTP 高速路径**：256KiB 读缓冲（默认 16 连接约 4MiB 常驻）、不限速时令牌桶无锁快路径、进度按 1MiB/100ms 批量落账；主源/镜像并发探测（最多 8 个）、client/Transport 跨任务复用、Transport 读缓冲 256KiB、H1/H2 小文件采样更省流量、默认分片 512KiB；限速语义与断点续传不变。
 - **FTP/SFTP / BT / ED2K 提速**：FTP 支持多连接分片（每 worker 独立控制连接 + `REST` 偏移，段进度持久化可续传；不支持 `REST` 回退单连接）；FTP/SFTP 1MiB 缓冲（SFTP `WriteTo` 并发预读最多 64 个在途请求）；BT 单种连接 80、半开 40、未验证缓冲 128MiB、拨号 50/s；ED2K 会话连接 50、peer 池 300、每秒连接 20。
-- **运行时开关（CLI / MCP）**：`tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]`；MCP `config` 工具（别名 `settings` / `chunk_download_config`）支持 `allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`；持久化到 `stateDir/settings.json`，新建任务自动采用，并发/限速/hostLimit 立即生效。
+- **运行时开关（CLI / MCP）**：`tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]`；MCP `config` 工具（别名 `settings` / `chunk_download_config`）支持 `allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`；持久化到 `stateDir/settings.json`，新建任务自动采用，并发/限速/hostLimit 立即生效。
 - **DASH 双轨并行下载 + 内置纯 Go/Rust 流式合并**：分片流式写盘、并发上限 16；视频/音频两轨并行下载（连接按 3:1 拆分）；
   `muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），

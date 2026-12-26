@@ -1901,8 +1901,10 @@ func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath
 		ts.task.Verified = &ok
 		ts.mu.Unlock()
 	}
-	if err := fh.Sync(); err != nil {
-		return err
+	if e.fsyncEnabled() {
+		if err := fh.Sync(); err != nil {
+			return err
+		}
 	}
 	if err := fh.Close(); err != nil {
 		return err

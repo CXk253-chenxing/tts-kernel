@@ -27,6 +27,15 @@ type Settings struct {
 	JSRuntime           *string `json:"jsRuntime,omitempty"`
 	GitHubMirrorAuto    *bool   `json:"githubMirrorAuto,omitempty"`
 	VerifyResume        *bool   `json:"verifyResume,omitempty"`
+	Fsync               *bool   `json:"fsync,omitempty"`
+	AutoExtract         *bool   `json:"autoExtract,omitempty"`
+	AutoClassify        *bool   `json:"autoClassify,omitempty"`
+	AutoSeed            *bool   `json:"autoSeed,omitempty"`
+	BTUpload            *bool   `json:"btUpload,omitempty"`
+	FTPSInsecure        *bool   `json:"ftpsInsecure,omitempty"`
+	AutoMirror          *bool   `json:"autoMirror,omitempty"`
+	GithubMirror        *string `json:"githubMirror,omitempty"`
+	Category            *string `json:"category,omitempty"`
 }
 
 // SettingSpec 描述一个可切换开关的类型和合法值（给 CLI/MCP 的提示信息）。
@@ -54,6 +63,15 @@ func SupportedSettings() map[string]SettingSpec {
 		"jsRuntime":           {Type: "string", Description: "新任务默认 JS 解析运行环境", Values: []string{"auto", "goja", "node"}},
 		"githubMirrorAuto":    {Type: "bool", Description: "新任务默认附加内置 GitHub 镜像候选"},
 		"verifyResume":        {Type: "bool", Description: "新任务默认续传时按段 SHA-256 校验"},
+		"fsync":               {Type: "bool", Description: "完成时对最终文件执行 fsync（默认 true；false 可省一次全量刷盘，但断电丢数据风险由用户承担）"},
+		"autoExtract":         {Type: "bool", Description: "新任务默认下载完成后自动解压（zip/7z/rar/tar*）"},
+		"autoClassify":        {Type: "bool", Description: "新任务默认按扩展名自动分类到子目录"},
+		"autoSeed":            {Type: "bool", Description: "新任务默认下载完成后转后台做种"},
+		"btUpload":            {Type: "bool", Description: "BT 下载期间允许上传（互惠，默认 false 纯下载；不改变 Seed/AutoSeed 的做种语义）"},
+		"ftpsInsecure":        {Type: "bool", Description: "FTPS/FTPES 默认跳过证书校验（自签证书；不推荐）"},
+		"autoMirror":          {Type: "bool", Description: "新任务默认按 mirror-prefix 生成镜像候选"},
+		"githubMirror":        {Type: "string", Description: "新任务默认 GitHub 镜像前缀（如 https://gh-proxy.com/）"},
+		"category":            {Type: "string", Description: "新任务默认分类子目录（留空不分类）"},
 	}
 }
 
@@ -146,6 +164,42 @@ func settingValueFromSettings(s *Settings, key string) (any, bool) {
 		if s.VerifyResume != nil {
 			return *s.VerifyResume, true
 		}
+	case "fsync":
+		if s.Fsync != nil {
+			return *s.Fsync, true
+		}
+	case "autoExtract":
+		if s.AutoExtract != nil {
+			return *s.AutoExtract, true
+		}
+	case "autoClassify":
+		if s.AutoClassify != nil {
+			return *s.AutoClassify, true
+		}
+	case "autoSeed":
+		if s.AutoSeed != nil {
+			return *s.AutoSeed, true
+		}
+	case "btUpload":
+		if s.BTUpload != nil {
+			return *s.BTUpload, true
+		}
+	case "ftpsInsecure":
+		if s.FTPSInsecure != nil {
+			return *s.FTPSInsecure, true
+		}
+	case "autoMirror":
+		if s.AutoMirror != nil {
+			return *s.AutoMirror, true
+		}
+	case "githubMirror":
+		if s.GithubMirror != nil {
+			return *s.GithubMirror, true
+		}
+	case "category":
+		if s.Category != nil {
+			return *s.Category, true
+		}
 	}
 	return nil, false
 }
@@ -197,6 +251,33 @@ func settingValueToSettings(s *Settings, key string, value any) {
 	case "verifyResume":
 		v := value.(bool)
 		s.VerifyResume = &v
+	case "fsync":
+		v := value.(bool)
+		s.Fsync = &v
+	case "autoExtract":
+		v := value.(bool)
+		s.AutoExtract = &v
+	case "autoClassify":
+		v := value.(bool)
+		s.AutoClassify = &v
+	case "autoSeed":
+		v := value.(bool)
+		s.AutoSeed = &v
+	case "btUpload":
+		v := value.(bool)
+		s.BTUpload = &v
+	case "ftpsInsecure":
+		v := value.(bool)
+		s.FTPSInsecure = &v
+	case "autoMirror":
+		v := value.(bool)
+		s.AutoMirror = &v
+	case "githubMirror":
+		v := value.(string)
+		s.GithubMirror = &v
+	case "category":
+		v := value.(string)
+		s.Category = &v
 	}
 }
 
@@ -382,6 +463,15 @@ func (e *Engine) SettingsView() map[string]any {
 		"jsRuntime":           e.defaultJSRuntime(),
 		"githubMirrorAuto":    s.GitHubMirrorAuto != nil && *s.GitHubMirrorAuto,
 		"verifyResume":        s.VerifyResume != nil && *s.VerifyResume,
+		"fsync":               e.fsyncEnabled(),
+		"autoExtract":         s.AutoExtract != nil && *s.AutoExtract,
+		"autoClassify":        s.AutoClassify != nil && *s.AutoClassify,
+		"autoSeed":            s.AutoSeed != nil && *s.AutoSeed,
+		"btUpload":            s.BTUpload != nil && *s.BTUpload,
+		"ftpsInsecure":        s.FTPSInsecure != nil && *s.FTPSInsecure,
+		"autoMirror":          s.AutoMirror != nil && *s.AutoMirror,
+		"githubMirror":        strVal(s.GithubMirror),
+		"category":            strVal(s.Category),
 	}
 	return map[string]any{"settings": raw, "effective": effective, "supported": SupportedSettings()}
 }
@@ -432,6 +522,20 @@ func (e *Engine) SetSetting(key string, value any) error {
 			next.GitHubMirrorAuto = &v
 		case "verifyResume":
 			next.VerifyResume = &v
+		case "fsync":
+			next.Fsync = &v
+		case "autoExtract":
+			next.AutoExtract = &v
+		case "autoClassify":
+			next.AutoClassify = &v
+		case "autoSeed":
+			next.AutoSeed = &v
+		case "btUpload":
+			next.BTUpload = &v
+		case "ftpsInsecure":
+			next.FTPSInsecure = &v
+		case "autoMirror":
+			next.AutoMirror = &v
 		}
 	case "string":
 		v := nv.(string)
@@ -446,6 +550,10 @@ func (e *Engine) SetSetting(key string, value any) error {
 			next.Resolver = &v
 		case "jsRuntime":
 			next.JSRuntime = &v
+		case "githubMirror":
+			next.GithubMirror = &v
+		case "category":
+			next.Category = &v
 		}
 	}
 	return e.replaceSettings(next)
@@ -489,6 +597,24 @@ func (e *Engine) UnsetSetting(key string) error {
 		next.GitHubMirrorAuto = nil
 	case "verifyResume":
 		next.VerifyResume = nil
+	case "fsync":
+		next.Fsync = nil
+	case "autoExtract":
+		next.AutoExtract = nil
+	case "autoClassify":
+		next.AutoClassify = nil
+	case "autoSeed":
+		next.AutoSeed = nil
+	case "btUpload":
+		next.BTUpload = nil
+	case "ftpsInsecure":
+		next.FTPSInsecure = nil
+	case "autoMirror":
+		next.AutoMirror = nil
+	case "githubMirror":
+		next.GithubMirror = nil
+	case "category":
+		next.Category = nil
 	}
 	e.settingsMu.Unlock()
 	return e.replaceSettings(next)
@@ -662,7 +788,38 @@ func (e *Engine) applyDefaultOptions(o Options) Options {
 	if s.VerifyResume != nil && *s.VerifyResume {
 		o.VerifyResume = true
 	}
+	if s.AutoExtract != nil && *s.AutoExtract {
+		o.AutoExtract = true
+	}
+	if s.AutoClassify != nil && *s.AutoClassify {
+		o.AutoClassify = true
+	}
+	if s.AutoSeed != nil && *s.AutoSeed {
+		o.AutoSeed = true
+	}
+	if s.BTUpload != nil && *s.BTUpload {
+		o.BTUpload = true
+	}
+	if s.FTPSInsecure != nil && *s.FTPSInsecure {
+		o.FTPSInsecure = true
+	}
+	if s.AutoMirror != nil && *s.AutoMirror {
+		o.AutoMirror = true
+	}
+	if o.GithubMirror == "" && s.GithubMirror != nil {
+		o.GithubMirror = *s.GithubMirror
+	}
+	if o.Category == "" && s.Category != nil {
+		o.Category = *s.Category
+	}
 	return o
+}
+
+func strVal(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 // allowPrivateNetworkEnabled 返回引擎级 SSRF 放行开关（读取需持锁，供 ssrf.go 使用）。
@@ -673,4 +830,13 @@ func (e *Engine) allowPrivateNetworkEnabled() bool {
 	e.settingsMu.RLock()
 	defer e.settingsMu.RUnlock()
 	return e.allowPrivateNetwork
+}
+
+// fsyncEnabled 返回完成时是否对最终文件执行 fsync（默认 true）。
+func (e *Engine) fsyncEnabled() bool {
+	s := e.settingSnapshot()
+	if s.Fsync != nil {
+		return *s.Fsync
+	}
+	return true
 }

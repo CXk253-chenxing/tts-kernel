@@ -40,6 +40,7 @@ type Options struct {
 	BTSeed                   bool              `json:"btSeed,omitempty"`                   // 下载完成后做种
 	BTSeedTimeMs             int64             `json:"btSeedTimeMs,omitempty"`             // 做种时长（0=不限，靠 ratio）
 	BTSeedRatio              float64           `json:"btSeedRatio,omitempty"`              // 分享率达到即停（0=默认 1.0）
+	BTUpload                 bool              `json:"btUpload,omitempty"`                 // BT 下载期间允许上传（互惠；默认 false 纯下载）
 	ED2KServers              []string          `json:"ed2kServers,omitempty"`              // ED2K server 列表（空 = 默认）
 	ED2KDHTNodes             []string          `json:"ed2kDhtNodes,omitempty"`             // ED2K DHT bootstrap 节点
 	HTTP2                    bool              `json:"http2,omitempty"`                    // 允许 HTTP/2（默认 HTTP/1.1：并发 Range 更快）

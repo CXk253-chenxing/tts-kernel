@@ -698,6 +698,7 @@ func mcpToolDefinitions() []map[string]any {
 			"postScript":          map[string]any{"type": "string", "description": "下载后脚本路径"},
 			"webhooks":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "完成回调 URL"},
 			"btSeed":              map[string]any{"type": "boolean", "description": "BT 下完做种"},
+			"btUpload":            map[string]any{"type": "boolean", "description": "BT 下载期间允许上传（互惠；默认 false）"},
 			"btFiles":             map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "BT 只下这些文件下标"},
 			"allowPrivateNetwork": map[string]any{"type": "boolean", "description": "允许内网/回环（默认 false）"},
 			"allowHTML":           map[string]any{"type": "boolean", "description": "允许下载 HTML 页面（默认 false）"},
@@ -778,7 +779,7 @@ func mcpToolDefinitions() []map[string]any {
 		{"name": "verify", "description": "校验本地文件摘要（md5/sha1/sha256/sha512）。", "inputSchema": verifySchema},
 		{"name": "extensions", "description": "列出已注册的扩展与功能。", "inputSchema": extSchema},
 		{"name": "protocols", "description": "列出支持的协议及其实现状态。", "inputSchema": extSchema},
-		{"name": "config", "description": "运行时开关/默认值：get 查看；set/toggle/unset/reset 修改（持久化到 stateDir/settings.json，立即生效）；支持 allowPrivateNetwork/allowHTML/maxConcurrent/globalRate/hostLimit/connections/minSegmentSize/httpMode/muxMode/proxy/autoProxy/resolver/jsRuntime/githubMirrorAuto/verifyResume。", "inputSchema": map[string]any{
+		{"name": "config", "description": "运行时开关/默认值：get 查看；set/toggle/unset/reset 修改（持久化到 stateDir/settings.json，立即生效）；支持 allowPrivateNetwork/allowHTML/maxConcurrent/globalRate/hostLimit/connections/minSegmentSize/httpMode/muxMode/proxy/autoProxy/resolver/jsRuntime/githubMirrorAuto/verifyResume/fsync/autoExtract/autoClassify/autoSeed/btUpload/ftpsInsecure/autoMirror/githubMirror/category。", "inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"action": map[string]any{"type": "string", "enum": []string{"get", "set", "unset", "toggle", "reset"}, "description": "动作（默认 get）"},

@@ -255,6 +255,76 @@ func (e *Engine) decryptHLSToFile(ctx context.Context, body io.Reader, dst strin
 	return e.decryptHLSGo(body, dst, keyBytes, key, seq)
 }
 
+// hlsSegmentToWriter 下载一个 HLS 分片并流式写入已打开的 fh（从 offset 开始），
+// 用于直播：省掉「临时分片文件 + 再复制到 .part」的第二次写盘。失败时 Truncate 回 offset 重试。
+// 仅使用 Go 流式 AES 解密（128KiB 缓冲，内存有界）；VOD 仍走 hlsSegmentToFile 的自适应/ Rust 路径。
+func (e *Engine) hlsSegmentToWriter(ctx context.Context, opts Options, client *http.Client, keyCache *hlsKeyCache, uri string, key *hlsKey, seq int64, byteRange string, fh *os.File, offset int64) (int64, error) {
+	var lastErr error
+	for attempt := 0; attempt <= opts.Retries; attempt++ {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		_ = fh.Truncate(offset)
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+		if rerr != nil {
+			return 0, rerr
+		}
+		req.Header.Set("Accept-Encoding", "identity")
+		applyHeaders(req, opts)
+		if byteRange != "" {
+			parts := strings.SplitN(byteRange, "@", 2)
+			ln, lerr := strconv.ParseInt(parts[0], 10, 64)
+			if lerr == nil {
+				start := int64(0)
+				if len(parts) == 2 {
+					if v, perr := strconv.ParseInt(parts[1], 10, 64); perr == nil {
+						start = v
+					}
+				}
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+ln-1))
+			}
+		}
+		resp, derr := client.Do(req)
+		if derr != nil {
+			lastErr = retryable("%v", derr)
+		} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			lastErr = &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+			_ = resp.Body.Close()
+		} else {
+			reader := newIdleTimeoutReader(resp.Body, DefaultIdleTimeout)
+			out := io.NewOffsetWriter(fh, offset)
+			var n int64
+			var serr error
+			if key != nil && key.method == "AES-128" {
+				kb, kerr := e.hlsKeyBytes(ctx, opts, client, keyCache, key)
+				if kerr != nil {
+					_ = reader.Close()
+					return 0, kerr
+				}
+				n, serr = streamHLSAES128(reader, out, kb, ivForSegment(key, seq))
+			} else {
+				n, serr = streamPlainTo(reader, out, maxHLSSegmentBytes, "HLS segment")
+			}
+			_ = reader.Close()
+			if serr != nil {
+				_ = fh.Truncate(offset)
+				lastErr = serr
+			} else {
+				return n, nil
+			}
+		}
+		if !isRetryable(lastErr) {
+			return 0, lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(backoff(attempt)):
+		}
+	}
+	return 0, lastErr
+}
+
 // hlsSegmentToFile 下载一个 HLS 分片并（如需 AES-128）流式解密到 dst，带重试。
 // 返回写入的明文字节数；成功时 dst 完整，失败时会被删除（重试会先清空，避免半截文件）。
 // 网络请求仍走 Go 的安全 HTTP 客户端（SSRF 解析 IP 拨号、请求头、Range、代理等），

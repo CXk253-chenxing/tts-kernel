@@ -383,6 +383,53 @@ func TestHLSLiveStream(t *testing.T) {
 	}
 }
 
+func TestHLSLiveAES128(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	plain := [][]byte{[]byte("live0"), []byte("live1"), []byte("live2")}
+	files := map[string][]byte{"/key.bin": key}
+	for i, p := range plain {
+		files[fmt.Sprintf("/s%d.ts", i)] = encryptAES128(t, p, key, seqIV(int64(i)))
+	}
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/live.m3u8" {
+			if b, ok := files[r.URL.Path]; ok {
+				_, _ = w.Write(b)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		n := atomic.AddInt32(&calls, 1)
+		keyLine := "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n"
+		switch {
+		case n == 1:
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n" + keyLine + "#EXTINF:2,\ns0.ts\n#EXTINF:2,\ns1.ts\n"))
+		case n == 2:
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n" + keyLine + "#EXTINF:2,\ns1.ts\n#EXTINF:2,\ns2.ts\n"))
+		default:
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:2\n" + keyLine + "#EXTINF:2,\ns2.ts\n#EXT-X-ENDLIST\n"))
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	task, _ := eng.Add(srv.URL+"/live.m3u8", Options{Dir: dir, Connections: 1})
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
+	if string(got) != "live0live1live2" {
+		t.Fatalf("live aes hls = %q, want live0live1live2", got)
+	}
+}
+
 func TestDASHAudioVideoTracks(t *testing.T) {
 	m := map[string][]byte{
 		"/manifest.mpd": []byte(`<?xml version="1.0"?>

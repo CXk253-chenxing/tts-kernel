@@ -68,6 +68,7 @@ func usage() {
   --auto-proxy         境外走代理、境内直连（配合 --proxy/--overseas-host）
   --bt-files <csv>     BT 只下这些文件下标
   --seed               下完做种；--seed-ratio / --seed-time 控制
+  --bt-upload          BT 下载期间允许上传（互惠；默认 false 纯下载）
   --tracker <url>      自定义 BT tracker（可重复）
   --tracker-sub <url>  tracker 订阅地址（文本 / JSON / bencode，可重复）
   --auto-seed          下载完成后转后台自动做种（任务本身正常完成，不阻塞）
@@ -152,6 +153,7 @@ func cmdFetch(args []string) int {
 	cleanup := fs.Bool("cleanup-on-failure", false, "delete .part on failure")
 	btFilesFlag := fs.String("bt-files", "", "comma-separated file indexes to download for torrents")
 	btSeed := fs.Bool("seed", false, "seed after torrent completes")
+	btUpload := fs.Bool("bt-upload", false, "allow BT upload while downloading (reciprocity; default pure download)")
 	btSeedRatio := fs.Float64("seed-ratio", 0, "stop seeding at this ratio (default 1.0)")
 	btSeedTime := fs.Int64("seed-time", 0, "max seeding time in ms (0 = no time limit)")
 	http2 := fs.Bool("http2", false, "force HTTP/2")
@@ -258,7 +260,7 @@ func cmdFetch(args []string) int {
 		VerifyResume: *verifyResume, Mirrors: mirrors,
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
-		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime,
+		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime, BTUpload: *btUpload,
 		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2), MaxBandwidth: *maxBW,
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
 		AllowPrivateNetwork: *fetchAllowPrivate, AllowHTML: *fetchAllowHTML,
@@ -895,7 +897,7 @@ var optionsAllowedFields = map[string]bool{
 	"dir": true, "name": true, "headers": true, "proxy": true, "userAgent": true, "priority": true,
 	"verifyResume": true, "mirrors": true, "checksum": true, "timeoutMs": true, "cleanupOnFailure": true,
 	"autoMirror": true, "btPeers": true, "btListenPort": true, "autoProxy": true, "btFiles": true,
-	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "ed2kServers": true, "ed2kDhtNodes": true,
+	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "btUpload": true, "ed2kServers": true, "ed2kDhtNodes": true,
 	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,

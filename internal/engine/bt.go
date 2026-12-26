@@ -65,7 +65,7 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 	cfg.MaxUnverifiedBytes = 128 << 20
 	// 默认 10 次/秒的拨号速率在 peer 很多时会拖慢建连；提高到 50 次/秒加快找 peer。
 	cfg.DialRateLimiter = rate.NewLimiter(50, 50)
-	cfg.NoUpload = !(opts.BTSeed || opts.AutoSeed || opts.SeedOnly)
+	cfg.NoUpload = !(opts.BTSeed || opts.AutoSeed || opts.SeedOnly || opts.BTUpload)
 	// 限速：优先任务级；否则用引擎级共享 BT limiter（全局 --global-rate / serve limit）
 	if opts.SpeedLimit > 0 {
 		burst := opts.SpeedLimit / 4
