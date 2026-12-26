@@ -543,7 +543,7 @@ func isWebPageOnlyEntry(raw, ext string) bool {
 func resolveWithJS(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
 	script := strings.TrimSpace(opts.ResolverScript)
 	if script == "" {
-		return nil, errors.New("Resolver 为 js 但未指定 ResolverScript（JS 解析脚本路径）")
+		return nil, errors.New("resolver 为 js 但未指定 ResolverScript（JS 解析脚本路径）")
 	}
 	absScript, err := filepath.Abs(script)
 	if err != nil {
@@ -629,7 +629,7 @@ func runJSResolverNode(ctx context.Context, rawURL string, absScript string, opt
 func resolveWithCommand(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
 	fields := strings.Fields(opts.ResolverCommand)
 	if len(fields) == 0 {
-		return nil, errors.New("Resolver 为 command 但未指定 ResolverCommand")
+		return nil, errors.New("resolver 为 command 但未指定 ResolverCommand")
 	}
 	// 支持 "env KEY=VAL ... <bin> [args...]" 前缀（纯 exec 参数解析，绝不走 sh -c）
 	var extraEnv []string

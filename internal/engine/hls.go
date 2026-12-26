@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -24,7 +22,6 @@ type hlsKey struct {
 	method string // AES-128 / NONE
 	uri    string
 	iv     []byte // nil = use sequence number
-	key    []byte // fetched key bytes
 }
 
 type hlsSegment struct {
@@ -37,7 +34,6 @@ type hlsSegment struct {
 type hlsPlaylist struct {
 	segments []hlsSegment
 	initURI  string
-	total    int64
 }
 
 func resolveURL(base, ref string) (string, error) {
@@ -75,8 +71,6 @@ func (e *Engine) fetchText(ctx context.Context, raws string, opts Options, clien
 }
 
 // parseHLS 解析 m3u8（媒体清单）。master 由 resolveHLSVariant 处理。
-const maxHLSSegments = 200000
-
 // maxLiveBytes 是 HLS 直播录制的大小上限（防无限增长）。
 const maxLiveBytes = 64 << 30
 
@@ -235,23 +229,6 @@ func resolveHLSVariant(text, baseURL string, maxBW int64) (string, bool) {
 		}
 	}
 	return best.u, true
-}
-
-func aesDecryptCBC(data, key, iv []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
-		return nil, fmt.Errorf("AES-128 ciphertext length %d not a multiple of 16", len(data))
-	}
-	out := make([]byte, len(data))
-	cipher.NewCBCDecrypter(block, iv).CryptBlocks(out, data)
-	// PKCS#7 去填充
-	if n := int(out[len(out)-1]); n > 0 && n <= aes.BlockSize && n <= len(out) {
-		out = out[:len(out)-n]
-	}
-	return out, nil
 }
 
 func ivForSegment(k *hlsKey, seq int64) []byte {
@@ -493,70 +470,6 @@ func (e *Engine) hlsKeyBytes(ctx context.Context, opts Options, client *http.Cli
 	}
 	cache.put(k.uri, b)
 	return b, nil
-}
-
-// hlsSegmentBytes 下载并（如需要）解密一个 HLS 分片，带重试。
-func (e *Engine) hlsSegmentBytes(ctx context.Context, opts Options, client *http.Client, keyCache *hlsKeyCache, uri string, key *hlsKey, seq int64, byteRange string) ([]byte, error) {
-	var lastErr error
-	for attempt := 0; attempt <= opts.Retries; attempt++ {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
-		if rerr != nil {
-			return nil, rerr
-		}
-		applyHeaders(req, opts)
-		if byteRange != "" {
-			parts := strings.SplitN(byteRange, "@", 2)
-			ln, lerr := strconv.ParseInt(parts[0], 10, 64)
-			if lerr == nil {
-				start := int64(0)
-				if len(parts) == 2 {
-					if v, perr := strconv.ParseInt(parts[1], 10, 64); perr == nil {
-						start = v
-					}
-				}
-				req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+ln-1))
-			}
-		}
-		resp, derr := client.Do(req)
-		if derr != nil {
-			lastErr = retryable("%v", derr)
-		} else {
-			body, berr := io.ReadAll(io.LimitReader(newIdleTimeoutReader(resp.Body, DefaultIdleTimeout), 64<<20))
-			_ = resp.Body.Close()
-			if berr != nil {
-				lastErr = retryable("%v", berr)
-			} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-				lastErr = &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
-			} else {
-				if key != nil && key.method == "AES-128" {
-					kb, kerr := e.hlsKeyBytes(ctx, opts, client, keyCache, key)
-					if kerr != nil {
-						return nil, kerr
-					}
-					plain, aerr := aesDecryptCBC(body, kb, ivForSegment(key, seq))
-					if aerr != nil {
-						lastErr = retryable("%v", aerr)
-					} else {
-						return plain, nil
-					}
-				} else {
-					return body, nil
-				}
-			}
-		}
-		if !isRetryable(lastErr) {
-			return nil, lastErr
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(backoff(attempt)):
-		}
-	}
-	return nil, lastErr
 }
 
 // downloadHLSLive 处理没有 #EXT-X-ENDLIST 的直播流：轮询 playlist 增量下载（顺序写）。

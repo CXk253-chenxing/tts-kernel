@@ -519,7 +519,7 @@ func extractTar(tr *tar.Reader, destDir string, budget *int64, written *[]string
 			}
 			continue
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		if hdr.Size > maxExtractFileSize {

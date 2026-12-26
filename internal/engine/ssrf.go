@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -120,23 +119,6 @@ func checkSSRFURL(ctx context.Context, u *url.URL, allowPrivate, allowLoopback b
 // originLoopback 判断任务主 URL 的 originHost 是否回环（回环任务的镜像/分片允许回环）。
 func originLoopback(originHost string) bool {
 	return hostIsLoopback(originHost)
-}
-
-// ssrfRoundTripper 在每次 HTTP 请求（含重定向目标、HLS/DASH 分片、Metalink 镜像等）前做 SSRF 检查。
-type ssrfRoundTripper struct {
-	base          http.RoundTripper
-	allowPrivate  bool
-	allowLoopback bool
-}
-
-func (t *ssrfRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req == nil || req.URL == nil {
-		return nil, errors.New("SSRF 防护：空请求")
-	}
-	if err := checkSSRFURL(req.Context(), req.URL, t.allowPrivate, t.allowLoopback); err != nil {
-		return nil, err
-	}
-	return t.base.RoundTrip(req)
 }
 
 // safeDialContext 返回带 SSRF 校验的 DialContext：解析域名后只拨号到允许的 IP，

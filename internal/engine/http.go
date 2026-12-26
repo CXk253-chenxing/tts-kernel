@@ -802,22 +802,6 @@ func nameFromURL(rawURL string) string {
 	return "download.bin"
 }
 
-// uniqueName 避免覆盖已有文件：a.zip → a (1).zip
-func uniqueName(dir, name string) string {
-	if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-		return name
-	}
-	ext := filepath.Ext(name)
-	base := strings.TrimSuffix(name, ext)
-	for i := 1; i < 1000; i++ {
-		candidate := fmt.Sprintf("%s (%d)%s", base, i, ext)
-		if _, err := os.Stat(filepath.Join(dir, candidate)); err != nil {
-			return candidate
-		}
-	}
-	return name
-}
-
 // ---- main download flow ----
 
 func (e *Engine) download(ctx context.Context, ts *taskState) error {
@@ -1065,19 +1049,6 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	}
 
 	return e.finalizeFile(ts, fh, opts, partPath, finalPath)
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // pickHTTP2 用同一 URL 的最后一段小样本分别走 HTTP/1.1 与 HTTP/2 测速，决定下载用哪个协议。

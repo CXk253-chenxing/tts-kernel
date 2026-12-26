@@ -142,7 +142,7 @@ func startManageTestSeeder(t *testing.T) (torrentURL, peerAddr string) {
 		t.Fatal(err)
 	}
 	<-st.GotInfo()
-	if err := st.VerifyData(); err != nil {
+	if err := st.VerifyDataContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if st.BytesCompleted() != st.Length() {

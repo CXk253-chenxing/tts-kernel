@@ -130,10 +130,6 @@ func dialFTPTree(ctx context.Context, u *url.URL, insecure bool) (*ftp.ServerCon
 	return dialFTPWithTLS(ctx, u, insecure)
 }
 
-func isFTPDirEntry(e *ftp.Entry) bool {
-	return e != nil && e.Type == ftp.EntryTypeFolder
-}
-
 // probeFTPDirKind 判断 remotePath 是目录还是单个文件。
 // 优先用 MLST（GetEntry）精确判断，不支持 MLST 时结合尾斜杠与 LIST 结果判断。
 func probeFTPDirKind(conn *ftp.ServerConn, remotePath string) (bool, []*ftp.Entry, error) {

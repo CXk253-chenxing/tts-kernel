@@ -685,7 +685,7 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 				if rerr := os.Rename(introTmp, intro); rerr == nil {
 					return finishMuxedDASH(ts, opts, intro, baseNoExt)
 				} else {
-					mergeErr = fmt.Errorf("Rust mux 重命名失败: %w", rerr)
+					mergeErr = fmt.Errorf("rust mux 重命名失败: %w", rerr)
 				}
 			} else {
 				mergeErr = err

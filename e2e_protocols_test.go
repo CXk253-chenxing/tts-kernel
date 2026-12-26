@@ -244,7 +244,7 @@ func e2eStartSeeder(t *testing.T, name string, payload []byte) *e2eSeeder {
 		t.Fatal(err)
 	}
 	<-st.GotInfo()
-	if err := st.VerifyData(); err != nil {
+	if err := st.VerifyDataContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	peerAddr := ""
@@ -420,7 +420,6 @@ func (c *ndjsonClient) waitDone(id string, timeout time.Duration) error {
 
 type rpcClient struct {
 	base string
-	seq  int
 }
 
 func e2eFreePort(t *testing.T) int {

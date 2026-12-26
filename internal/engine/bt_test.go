@@ -52,7 +52,7 @@ func TestTorrentDownloadFromLocalSeeder(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-st.GotInfo()
-	if err := st.VerifyData(); err != nil {
+	if err := st.VerifyDataContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if st.BytesCompleted() != st.Length() {
@@ -153,7 +153,7 @@ func TestTorrentSelectiveFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-st.GotInfo()
-	if err := st.VerifyData(); err != nil {
+	if err := st.VerifyDataContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if st.BytesCompleted() != st.Length() {
@@ -218,7 +218,7 @@ func TestTorrentSeedStopsByTime(t *testing.T) {
 	defer seeder.Close()
 	st, _ := seeder.AddTorrent(mi)
 	<-st.GotInfo()
-	_ = st.VerifyData()
+	_ = st.VerifyDataContext(context.Background())
 	peerAddr := peerAddrOf(seeder)
 	if peerAddr == "" {
 		t.Skip("no seeder addr")

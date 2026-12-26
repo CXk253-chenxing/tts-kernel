@@ -247,7 +247,7 @@ func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options) (ite
 			return nil, true, eerr
 		}
 		for _, ent := range entries {
-			rows = append(rows, httpTreeRow{item: ent.item, relDir: ent.relDir})
+			rows = append(rows, httpTreeRow(ent))
 		}
 	case "http", "https":
 		if !opts.Recursive {

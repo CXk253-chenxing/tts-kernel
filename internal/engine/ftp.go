@@ -16,10 +16,6 @@ import (
 	"github.com/jlaffaye/ftp"
 )
 
-func dialFTP(ctx context.Context, u *url.URL) (*ftp.ServerConn, error) {
-	return dialFTPWithTLS(ctx, u, false)
-}
-
 // dialFTPWithTLS 建立 FTP / FTPS（含 FTPES，显式 AUTH TLS + PROT P）连接。
 // insecureSkipVerify 仅在用户显式开启 ftpsInsecure（自签证书场景）时跳过证书链校验。
 func dialFTPWithTLS(ctx context.Context, u *url.URL, insecureSkipVerify bool) (*ftp.ServerConn, error) {
