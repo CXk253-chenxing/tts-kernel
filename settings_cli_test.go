@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -59,5 +60,27 @@ func TestCmdConfigCLI(t *testing.T) {
 	}
 	if code, _ = run("set", "noSuchKey", "1"); code != 1 {
 		t.Fatalf("未知开关应返回 1，got %d", code)
+	}
+
+	// --state 写在动作/参数之后也应生效（flag.Parse 遇首个非 flag 会停止）
+	trailingDir := t.TempDir()
+	r2, w2, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w2
+	code = cmdConfig([]string{"set", "fsync", "false", "--state", trailingDir})
+	_ = w2.Close()
+	os.Stdout = old
+	_, _ = io.ReadAll(r2)
+	_ = r2.Close()
+	if code != 0 {
+		t.Fatalf("尾部 --state 写法失败: code=%d", code)
+	}
+	raw, err := os.ReadFile(filepath.Join(trailingDir, "settings.json"))
+	var persisted map[string]any
+	if err != nil || json.Unmarshal(raw, &persisted) != nil || persisted["fsync"] != false {
+		t.Fatalf("尾部 --state 未写入预期目录: err=%v raw=%s", err, raw)
 	}
 }

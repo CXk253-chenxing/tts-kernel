@@ -14,7 +14,28 @@ import (
 func cmdConfig(args []string) int {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	stateDir := fs.String("state", defaultStateDir(), "state dir")
-	if err := fs.Parse(args); err != nil {
+	// flag.Parse 遇到首个非 flag 参数就停止，这里先摘出任意位置的 --state，
+	// 让 `config set fsync false --state DIR` 这种写法也能用。
+	cleaned := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--state" || a == "-state":
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "config: --state 需要目录参数")
+				return 2
+			}
+			*stateDir = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--state="):
+			*stateDir = strings.TrimPrefix(a, "--state=")
+		case strings.HasPrefix(a, "-state="):
+			*stateDir = strings.TrimPrefix(a, "-state=")
+		default:
+			cleaned = append(cleaned, a)
+		}
+	}
+	if err := fs.Parse(cleaned); err != nil {
 		return 2
 	}
 	rest := fs.Args()
