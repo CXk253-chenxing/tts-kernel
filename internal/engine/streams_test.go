@@ -140,6 +140,37 @@ func TestHLSAES128(t *testing.T) {
 	}
 }
 
+func TestHLSAES128LargeSegmentStreaming(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	// 超过 128KiB 的流式缓冲区，且长度不是 16 的倍数，覆盖跨块 CBC 状态与 PKCS#7 去填充。
+	plain := bytes.Repeat([]byte("0123456789abcdef"), 40000)
+	plain = append(plain, []byte("tail")...)
+	enc := encryptAES128(t, plain, key, seqIV(0))
+	files := map[string][]byte{
+		"/key.bin":  key,
+		"/big.ts":   enc,
+		"/enc.m3u8": []byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:2,\nbig.ts\n#EXT-X-ENDLIST\n"),
+	}
+	srv := serveStatic(t, files)
+	defer srv.Close()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	task, _ := eng.Add(srv.URL+"/enc.m3u8", Options{Dir: dir, Connections: 2})
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
+	if !bytes.Equal(got, plain) {
+		t.Fatalf("large aes hls mismatch: got %d bytes want %d", len(got), len(plain))
+	}
+}
+
 func TestDASHSegmentTemplate(t *testing.T) {
 	files := map[string][]byte{
 		"/manifest.mpd": []byte(`<?xml version="1.0" encoding="UTF-8"?>

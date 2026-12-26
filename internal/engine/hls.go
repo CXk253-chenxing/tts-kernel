@@ -377,7 +377,9 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 					return
 				}
 				ent := entries[i]
-				data, derr := e.hlsSegmentBytes(ctx, opts, client, keyCache, ent.uri, ent.keyRef, ent.seq, ent.rangeStr)
+				segPath := filepath.Join(workDir, fmt.Sprintf("%06d.seg", i))
+				// 流式落地：分片边下载边（分块）解密写入磁盘，不再把整段最多 64MiB 读进内存。
+				written, derr := e.hlsSegmentToFile(ctx, opts, client, keyCache, ent.uri, ent.keyRef, ent.seq, ent.rangeStr, segPath)
 				if derr != nil {
 					mu.Lock()
 					if firstErr == nil {
@@ -386,7 +388,7 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 					mu.Unlock()
 					return
 				}
-				if terr := e.throttle(ctx, ts, int64(len(data))); terr != nil {
+				if terr := e.throttle(ctx, ts, written); terr != nil {
 					mu.Lock()
 					if firstErr == nil {
 						firstErr = terr
@@ -394,16 +396,8 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 					mu.Unlock()
 					return
 				}
-				if werr := os.WriteFile(filepath.Join(workDir, fmt.Sprintf("%06d.seg", i)), data, 0o644); werr != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = werr
-					}
-					mu.Unlock()
-					return
-				}
 				ts.mu.Lock()
-				ts.done += int64(len(data))
+				ts.done += written
 				ts.mu.Unlock()
 			}
 		}()
@@ -588,6 +582,11 @@ func (e *Engine) downloadHLSLive(ctx context.Context, ts *taskState, opts Option
 	defer stop()
 
 	keyCache := newHLSKeyCache()
+	liveDir, err := os.MkdirTemp(dir, ".hls-live-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(liveDir)
 	nextSeq := int64(0)
 	if len(pl.segments) > 0 {
 		nextSeq = pl.segments[0].seq
@@ -600,14 +599,32 @@ func (e *Engine) downloadHLSLive(ctx context.Context, ts *taskState, opts Option
 			if seg.seq < nextSeq {
 				continue
 			}
-			data, derr := e.hlsSegmentBytes(ctx, opts, client, keyCache, seg.uri, seg.key, seg.seq, seg.byteRange)
+			segPath := filepath.Join(liveDir, fmt.Sprintf("%06d.seg", seg.seq))
+			written, derr := e.hlsSegmentToFile(ctx, opts, client, keyCache, seg.uri, seg.key, seg.seq, seg.byteRange, segPath)
 			if derr != nil {
 				return derr
 			}
-			if _, werr := fh.WriteAt(data, pos); werr != nil {
-				return werr
+			if terr := e.throttle(ctx, ts, written); terr != nil {
+				return terr
 			}
-			pos += int64(len(data))
+			sf, oerr := os.Open(segPath)
+			if oerr != nil {
+				return oerr
+			}
+			if _, serr := fh.Seek(pos, io.SeekStart); serr != nil {
+				_ = sf.Close()
+				return serr
+			}
+			copied, cerr := io.Copy(fh, sf)
+			_ = sf.Close()
+			_ = os.Remove(segPath)
+			if cerr != nil {
+				return cerr
+			}
+			if copied != written {
+				return fmt.Errorf("HLS live: segment short write (%d of %d)", copied, written)
+			}
+			pos += copied
 			if pos > maxLiveBytes {
 				return fmt.Errorf("HLS live stream exceeds %d GiB limit", maxLiveBytes>>30)
 			}
