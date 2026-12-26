@@ -616,7 +616,7 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	ts.done = totalBytes
 	ts.mu.Unlock()
 
-	// 合并两轨：默认先用内置纯 Go MP4 muxer（零外部依赖），失败再回退外部 ffmpeg；
+	// 合并两轨：muxMode=auto 依次尝试 Rust 流式 mux（低内存）→ 内置纯 Go MP4 muxer → 外部 ffmpeg；
 	// muxMode: auto(默认) | purego(仅纯 Go，失败报错) | ffmpeg(仅外部 ffmpeg) | none(不合并，保留分离轨)
 	mode := strings.ToLower(strings.TrimSpace(opts.MuxMode))
 	if mode == "" {
