@@ -49,10 +49,10 @@
   `muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），
   找不到/不支持的编码再回退纯 Go `mp4ff`、最后回退外部 ffmpeg；`purego` 只用纯 Go；不再强制依赖外部 ffmpeg。
-- **HLS 分片流式下载 / 自适应 AES-128 解密**：VOD 与直播分片边下载边写入磁盘，不再整段（最多 64MiB）读入内存；
-  AES-128 分片按大小自适应：<4MiB 用 Go 流式解密（ARMv8 硬件 AES 更快，避免每段 spawn 进程），
-  ≥4MiB 用随包 Rust 工具 `dsh-dl-rs decrypt` 流式分块解密（已启用 `aes_armv8` 硬件加速，工具缺失回退 Go）；
-  网络请求仍走 Go 安全客户端（SSRF/Range/请求头/代理），密钥/IV 通过环境变量传递；分片并发上限 16。
+- **HLS 分片流式下载 / AES-128 流式解密**：VOD 与直播分片边下载边写入磁盘，不再整段（最多 64MiB）读入内存；
+  AES-128 分片统一用 Go 流式解密（128KiB 缓冲，ARMv8 硬件 AES 实测约 560MB/s）；Rust 工具 `dsh-dl-rs decrypt`
+  （`aes_armv8` 实测约 170MB/s）保留供显式/测试使用，不再用于大分片；网络请求仍走 Go 安全客户端（SSRF/Range/请求头/代理），
+  密钥/IV 通过环境变量传递；分片并发上限 16。
 - **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；
   `BTTaskInfo`（tracker/peer/分片/流量/分享率/做种状态）与 NDJSON `btstats` op（`detail=true` 附 peer/分片明细）。
 - **FTP 目录树 / FTPES / 递归下载**：`recursive`、`maxDepth`、`maxFiles`、`includePattern`/`excludePattern`；FTP 目录树保留相对子目录；

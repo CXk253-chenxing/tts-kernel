@@ -90,7 +90,9 @@ func hashFileAlgo(path, algo string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	if _, err := io.Copy(h, f); err != nil {
+	// 1MiB 读缓冲：大文件校验减少 read 系统调用（哈希本身仍是顺序 CPU 计算）。
+	buf := make([]byte, 1<<20)
+	if _, err := io.CopyBuffer(h, f, buf); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

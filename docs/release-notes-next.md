@@ -13,7 +13,7 @@
 - 下载后处理：`autoExtract`、`extractDir`/`extractDelete`、`category`/`autoClassify`、`postScript`、`webhooks`。
 - BT 增强：自定义 tracker、tracker 订阅、`autoSeed`/`seedOnly`、`btstats`。
 - FTP 目录树 + FTPES；GitHub 镜像；DASH A/V muxer：Rust `dsh-dl-rs mux` 流式优先（只存 sample 元数据，逐 sample 读写，降低峰值内存），回退纯 Go `mp4ff`/ffmpeg。
-- HLS 分片流式下载 / 流式 AES-128 解密：分片边下载边写盘；AES-128 由 Rust `dsh-dl-rs decrypt` 分块流式解密（Go 流式兜底），不再把单段最多 64MiB 读入内存。
+- HLS 分片流式下载 / 流式 AES-128 解密：分片边下载边写盘；AES-128 统一 Go 流式解密（ARMv8 硬件 AES 约 560MB/s；Rust `dsh-dl-rs decrypt` 约 170MB/s，保留供显式/测试使用），不再把单段最多 64MiB 读入内存。
 - **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0；`initialize`/`tools/list`/`tools/call`；工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols/config/rpc`，兼容 `chunk_download*` 别名）。
 - **aria2 RPC 运行时启停**：MCP `rpc` 工具（别名 `aria2`/`chunk_download_rpc`）与 NDJSON `rpc-start`/`rpc-status`/`rpc-stop` 可按需启停 aria2 JSON-RPC 兼容端点（默认 `127.0.0.1:6800`，支持 `:0`）；非回环监听必须提供 `secret`（fail-closed），回执只回 `secretSet`；端点共享当前进程引擎与任务。独立 `tts-kernel rpc` 子命令保留。
 - NDJSON `version` op（版本/协议 API 握手）。
@@ -24,7 +24,7 @@
 - HTTP 分片读路径：64KiB→256KiB 读缓冲、不限速令牌桶无锁快路径、进度批量落账（1MiB/100ms，完成同锁提交并按 SegmentTotal 截断），减少系统调用与锁竞争；默认 16 连接多占约 4MiB 读缓冲。
 - HTTP 启动/连接：主源与镜像并发探测（最多 8 并发，Metalink/GitHub 镜像不再逐个累加 RTT）；client/Transport 按安全键跨任务复用；Transport ReadBufferSize 256KiB；H1/H2 采样按文件大小降至 32/64/128KiB；默认 minSegmentSize 512KiB。
 - DASH：分片流式写盘（并发上限 16）；视频/音频双轨并行下载（3:1 连接拆分）；去掉中间文件 fsync。
-- HLS：并发上限 16；AES-128 自适应解密（<4MiB Go 流式，≥4MiB Rust 流式；Rust 启用 aes_armv8 硬件加速，实测约 120MB/s）。
+- HLS：并发上限 16；AES-128 统一 Go 流式解密（ARMv8 硬件 AES 实测约 560MB/s；Rust `decrypt` 实测约 170MB/s，保留但不再用于大分片）。
 - FTP/SFTP：1MiB 缓冲 + 批量进度；SFTP 使用 `File.WriteTo` 并发预读（最多 64 个在途请求）。
 - BT/ED2K：BT 单种连接 80 / 半开 40 / 未验证缓冲 128MiB / 拨号 50/s；ED2K 会话连接 50 / peer 池 300 / 每秒连接 20。
 

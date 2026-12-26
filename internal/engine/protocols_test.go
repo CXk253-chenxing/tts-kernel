@@ -175,6 +175,10 @@ func TestFTPMultiConnectionDownload(t *testing.T) {
 	if len(done.Segments) < 2 {
 		t.Fatalf("应按多连接分片下载（segments=%d）", len(done.Segments))
 	}
+	// 2× 连接数的分片队列：4 连接 4MiB / 256KiB 应规划出 8 段（worker 动态领取，慢连接不拖累整体）
+	if len(done.Segments) != 8 {
+		t.Fatalf("分片队列应为 2× 连接数（4 连接 → 8 段），got %d", len(done.Segments))
+	}
 	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
 	if shaOf(got) != shaOf(payload) {
 		t.Fatal("ftp multi-connection content mismatch")

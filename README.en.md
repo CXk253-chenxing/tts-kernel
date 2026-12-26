@@ -13,7 +13,7 @@
 ## Features
 
 - **Protocols**: HTTP/HTTPS (auto-picks HTTP/1.1 or HTTP/2 by a small-sample speed test), FTP/FTPS/FTPES
-  (directory trees, recursive), SFTP, Metalink (`.meta4`), HLS (VOD + live, AES-128 streamed download with adaptive decrypt: Go for small/medium segments, Rust for large ones),
+  (directory trees, recursive), SFTP, Metalink (`.meta4`), HLS (VOD + live, AES-128 streamed download with Go streaming decrypt; the Rust `decrypt` helper is kept for explicit/test use),
   DASH (SegmentTemplate/List/Base, `$Time$`, A/V tracks downloaded in parallel and merged by a streaming Rust muxer first, then pure-Go, then ffmpeg fallback),
   BitTorrent (`.torrent` / magnet, selective files, seeding, tracker subscriptions, peer/piece stats), ED2K (server.met + KAD).
 - **Resolver (0.6.0)**: `resolver: auto|ytdlp|js|command|none` with `resolverScript` / `resolverCommand` / `resolverPath`;

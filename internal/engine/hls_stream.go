@@ -171,13 +171,6 @@ func decryptHLSRust(ctx context.Context, tool string, body io.Reader, dst string
 	return st.Size(), nil
 }
 
-// hlsRustDecryptMinBytes 以下的 AES 分片直接用 Go 流式解密：
-// Go crypto/aes 走 ARMv8 硬件指令（实测 ~620MB/s），而 Rust aes crate 即便开启
-// aes_armv8 也约 ~120MB/s，且每段 spawn 一次进程在 proot 下还有固定开销（~10ms）。
-// 因此小/中分片用 Go 流式（内存仍只有 128KiB 缓冲）；大分片才交给 Rust，既保留
-// Rust 路径又避免拖慢常见 HLS 分片。
-const hlsRustDecryptMinBytes = 4 << 20
-
 // decryptHLSGo 是 Go 流式 AES-128-CBC 解密到 dst。
 func (e *Engine) decryptHLSGo(body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64) (int64, error) {
 	iv := ivForSegment(key, seq)
@@ -197,46 +190,13 @@ func (e *Engine) decryptHLSGo(body io.Reader, dst string, keyBytes []byte, key *
 	return n, nil
 }
 
-// decryptHLSAdaptive 根据分片大小选择解密实现：Content-Length 已知时直接按阈值决定；
-// 未知（chunked）时先预读至多 hlsRustDecryptMinBytes 字节，整个分片小于阈值（或没有
-// Rust 工具）用 Go 流式解密（避免每段 spawn 一次 Rust 进程的固定开销），否则把预读
-// 前缀与剩余流拼起来交给 Rust 流式解密。
+// decryptHLSAdaptive 选择解密实现：当前所有大小都优先 Go 流式 AES-128-CBC。
+// 实测（aarch64，32MiB 分片）：Go crypto/aes 走 ARMv8 硬件指令约 560MB/s，
+// Rust dsh-dl-rs（aes_armv8）约 170MB/s，且 Go 实现同样只有 128KiB 缓冲、内存有界；
+// 每段再 spawn 一次 Rust 进程还会增加固定开销。Rust 解密保留在 decryptHLSToFile 里，
+// 供显式调用/测试以及未来需要独立解密进程的场景。
 func (e *Engine) decryptHLSAdaptive(ctx context.Context, body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64, knownLength int64) (int64, error) {
-	tool := findRustTool()
-	if tool == "" {
-		return e.decryptHLSGo(body, dst, keyBytes, key, seq)
-	}
-	if knownLength > 0 {
-		if knownLength < hlsRustDecryptMinBytes {
-			return e.decryptHLSGo(body, dst, keyBytes, key, seq)
-		}
-		iv := ivForSegment(key, seq)
-		_ = os.Remove(dst)
-		written, err := decryptHLSRust(ctx, tool, body, dst, keyBytes, iv)
-		if err != nil {
-			_ = os.Remove(dst)
-			return 0, err
-		}
-		return written, nil
-	}
-	// Content-Length 未知（chunked）：预读最多阈值字节判断实际大小
-	prefix := make([]byte, hlsRustDecryptMinBytes)
-	n, rerr := io.ReadFull(body, prefix)
-	if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-		return e.decryptHLSGo(io.MultiReader(bytes.NewReader(prefix[:n]), body), dst, keyBytes, key, seq)
-	}
-	if rerr != nil {
-		return 0, retryable("%v", rerr)
-	}
-	full := io.MultiReader(bytes.NewReader(prefix), body)
-	iv := ivForSegment(key, seq)
-	_ = os.Remove(dst)
-	written, err := decryptHLSRust(ctx, tool, full, dst, keyBytes, iv)
-	if err != nil {
-		_ = os.Remove(dst)
-		return 0, err
-	}
-	return written, nil
+	return e.decryptHLSGo(body, dst, keyBytes, key, seq)
 }
 
 // decryptHLSToFile 用 Rust 工具优先流式解密到 dst；工具缺失时回退 Go 流式实现。

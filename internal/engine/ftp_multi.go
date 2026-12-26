@@ -46,7 +46,16 @@ func (e *Engine) downloadFTPSegmented(ctx context.Context, ts *taskState, opts O
 	}
 	ts.mu.Lock()
 	if len(ts.task.Segments) == 0 {
-		ts.task.Segments = PlanSegments(size, conns, opts.MinSegmentSize)
+		// 分片队列取 2× 连接数：worker 下完一段会继续领取下一段（动态调度），
+		// 慢连接不会拖住整体，也无需在传输中动态拆分/缩小分片（避免与进行中的连接竞态）。
+		segCount := conns
+		if conns > 1 {
+			segCount = conns * 2
+			if segCount > 256 {
+				segCount = 256
+			}
+		}
+		ts.task.Segments = PlanSegments(size, segCount, opts.MinSegmentSize)
 	}
 	var sum int64
 	for i := range ts.task.Segments {
