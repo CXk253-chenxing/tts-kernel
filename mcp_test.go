@@ -97,8 +97,8 @@ func TestMCPConfigTool(t *testing.T) {
 		t.Fatalf("config get 失败: %+v", r)
 	}
 	r = call(`{"action":"unset","key":"connections"}`)
-	if r.IsError || r.StructuredContent.(map[string]any)["effective"].(map[string]any)["connections"] != 8 {
-		t.Fatalf("unset connections 后应回退 8: %+v", r)
+	if r.IsError || r.StructuredContent.(map[string]any)["effective"].(map[string]any)["connections"] != 16 {
+		t.Fatalf("unset connections 后应回退 16: %+v", r)
 	}
 	r = call(`{"action":"reset"}`)
 	if r.IsError || len(r.StructuredContent.(map[string]any)["settings"].(map[string]any)) != 0 {

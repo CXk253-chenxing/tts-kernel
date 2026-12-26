@@ -53,7 +53,7 @@ func SupportedSettings() map[string]SettingSpec {
 		"maxConcurrent":       {Type: "int", Description: "同时下载任务数上限（0=不限）"},
 		"globalRate":          {Type: "int", Description: "全局限速（字节/秒，0=不限）"},
 		"hostLimit":           {Type: "int", Description: "每个 host 的最大连接数（默认 32）"},
-		"connections":         {Type: "int", Description: "新任务默认并发连接数（1~64，代码默认 8；插件默认 16）"},
+		"connections":         {Type: "int", Description: "新任务默认并发连接数（1~64，默认 16）"},
 		"minSegmentSize":      {Type: "int", Description: "新任务默认最小分片字节（默认 512KiB）"},
 		"httpMode":            {Type: "string", Description: "新任务默认 HTTP 协议", Values: []string{"auto", "h1", "h2"}},
 		"muxMode":             {Type: "string", Description: "新任务默认 DASH 合并模式", Values: []string{"auto", "purego", "ffmpeg", "none"}},
@@ -701,7 +701,7 @@ func (e *Engine) defaultConnections() int {
 	if s.Connections != nil {
 		return *s.Connections
 	}
-	return 8
+	return 16
 }
 
 func (e *Engine) defaultMinSegmentSize() int64 {

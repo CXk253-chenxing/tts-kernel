@@ -371,7 +371,7 @@ func (e *Engine) startTask(ts *taskState) {
 
 func normalizeOptions(o Options) Options {
 	if o.Connections <= 0 {
-		o.Connections = 8
+		o.Connections = 16
 	}
 	if o.Connections > 64 {
 		o.Connections = 64

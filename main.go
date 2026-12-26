@@ -44,7 +44,7 @@ func usage() {
 选项：
   --dir <目录>         下载目录（默认 .）
   --name <文件名>      指定文件名（默认按 Content-Disposition / URL 推断）
-  --conn <n>           连接数（默认 8）
+  --conn <n>           连接数（默认 16）
   --min-seg <字节>     最小分片（默认 512KiB）
   --rate <字节/秒>     限速，0 不限（默认 0）
   --sha256 <hex>       完成后校验
@@ -253,8 +253,19 @@ func cmdFetch(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// 显式传入的连接数/分片才覆盖引擎设置；未传时让 settings/默认值生效
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	taskConns := 0
+	if setFlags["conn"] {
+		taskConns = *conns
+	}
+	taskMinSeg := int64(0)
+	if setFlags["min-seg"] {
+		taskMinSeg = *minSeg
+	}
 	tasks, err := eng.AddAuto(ctx, url, engine.Options{
-		Connections: *conns, MinSegmentSize: *minSeg, SpeedLimit: *rate,
+		Connections: taskConns, MinSegmentSize: taskMinSeg, SpeedLimit: *rate,
 		SHA256: *sha, Retries: *retries, Dir: *dir, Name: *name,
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
 		VerifyResume: *verifyResume, Mirrors: mirrors,

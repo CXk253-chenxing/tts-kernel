@@ -47,8 +47,8 @@ func TestCmdConfigCLI(t *testing.T) {
 		t.Fatalf("config get settings=%v", raw)
 	}
 	code, out = run("unset", "connections")
-	if code != 0 || out["effective"].(map[string]any)["connections"] != float64(8) {
-		t.Fatalf("unset connections 后应回退 8: code=%d out=%v", code, out)
+	if code != 0 || out["effective"].(map[string]any)["connections"] != float64(16) {
+		t.Fatalf("unset connections 后应回退 16: code=%d out=%v", code, out)
 	}
 	code, out = run("reset")
 	if code != 0 {
