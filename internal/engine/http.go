@@ -1398,15 +1398,62 @@ func (e *Engine) segmentOnce(ctx context.Context, ts *taskState, index int, rawU
 	}
 }
 
+// segmentReadBufSize 是 HTTP 分片读缓冲大小。之前 64KiB：每块都要令牌桶检查、
+// 全局锁更新进度和一次 WriteAt；回环/高带宽链路上这些开销会明显拉低吞吐。
+// 256KiB 把系统调用与锁次数降到 1/4；每连接常驻 256KiB（默认 16 连接约 4MiB）。
+const segmentReadBufSize = 256 * 1024
+
+// segmentProgressBytes / segmentProgressInterval 控制进度落账频率：UI 与状态持久化
+// 分别 250ms/1s 一次，没必要每个读块都抢 ts.mu。批量更新只会「少记」不会「多记」，
+// 崩溃时最多重下少量已写数据（覆盖写入），不会破坏续传正确性。
+const (
+	segmentProgressBytes    = 1 << 20
+	segmentProgressInterval = 100 * time.Millisecond
+)
+
 func (e *Engine) readSegment(ctx context.Context, ts *taskState, index int, body io.Reader, pos, end int64, fh *os.File) error {
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, segmentReadBufSize)
 	notified := false
+	var pending int64
+	pendingAt := time.Now()
+
+	// flushLocked 把暂存的已写字节记到段与任务进度（调用方需持有 ts.mu）。
+	// 若读取期间 End 被 stealSegment 缩小，可能已多写了一点（同一数据源，重复写无害），
+	// 但进度必须按新的 SegmentTotal 截断，避免段 Done 超过段总长、ts.done 重复计数。
+	flushLocked := func() {
+		if pending == 0 {
+			return
+		}
+		seg := &ts.task.Segments[index]
+		if total := seg.SegmentTotal(); total >= 0 && seg.Done+pending > total {
+			pending = total - seg.Done
+			if pending < 0 {
+				pending = 0
+			}
+		}
+		if pending > 0 {
+			seg.Done += pending
+			ts.done += pending
+		}
+		pending = 0
+	}
+	flush := func() {
+		ts.mu.Lock()
+		flushLocked()
+		ts.mu.Unlock()
+		pendingAt = time.Now()
+	}
+	// 无论正常结束还是出错（throttle 取消/写失败/短读），已写入的字节都要落账，
+	// 否则续传会从旧进度重下或状态保存不准确。
+	defer flush()
+
 	for {
 		ts.mu.Lock()
 		curEnd := ts.task.Segments[index].End
 		ts.mu.Unlock()
 		if pos-1 >= curEnd {
 			ts.mu.Lock()
+			flushLocked()
 			ts.task.Segments[index].Complete = true
 			ts.mu.Unlock()
 			return nil
@@ -1417,6 +1464,7 @@ func (e *Engine) readSegment(ctx context.Context, ts *taskState, index int, body
 			limit := curEnd - pos + 1
 			if limit <= 0 {
 				ts.mu.Lock()
+				flushLocked()
 				ts.task.Segments[index].Complete = true
 				ts.mu.Unlock()
 				return nil
@@ -1431,9 +1479,7 @@ func (e *Engine) readSegment(ctx context.Context, ts *taskState, index int, body
 				return werr
 			}
 			pos += int64(n)
-			ts.mu.Lock()
-			ts.task.Segments[index].Done += int64(n)
-			ts.done += int64(n)
+			pending += int64(n)
 			if !notified && ts.expand != nil {
 				notified = true
 				select {
@@ -1441,16 +1487,22 @@ func (e *Engine) readSegment(ctx context.Context, ts *taskState, index int, body
 				default:
 				}
 			}
-			ts.mu.Unlock()
 			if pos-1 >= curEnd {
+				// 完成标记必须和最后一批进度在同一个锁里落账：否则 ticker 可能把
+				// 「Complete=true 但 Done 偏小」的状态存盘，续传时被当成完整分片。
 				ts.mu.Lock()
+				flushLocked()
 				ts.task.Segments[index].Complete = true
 				ts.mu.Unlock()
 				return nil
 			}
+			if pending >= segmentProgressBytes || time.Since(pendingAt) >= segmentProgressInterval {
+				flush()
+			}
 		}
 		if rerr != nil {
 			if rerr == io.EOF {
+				flush()
 				ts.mu.Lock()
 				ce := ts.task.Segments[index].End
 				ts.mu.Unlock()
@@ -1533,8 +1585,21 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 		ts.task.Total = resp.ContentLength
 		ts.mu.Unlock()
 	}
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, segmentReadBufSize)
 	pos := int64(0)
+	var pending int64
+	pendingAt := time.Now()
+	flush := func() {
+		if pending == 0 {
+			return
+		}
+		ts.mu.Lock()
+		ts.done += pending
+		pending = 0
+		ts.mu.Unlock()
+		pendingAt = time.Now()
+	}
+	defer flush()
 	for {
 		n, rerr := body.Read(buf)
 		if n > 0 {
@@ -1545,9 +1610,10 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 				return werr
 			}
 			pos += int64(n)
-			ts.mu.Lock()
-			ts.done += int64(n)
-			ts.mu.Unlock()
+			pending += int64(n)
+			if pending >= segmentProgressBytes || time.Since(pendingAt) >= segmentProgressInterval {
+				flush()
+			}
 		}
 		if rerr == io.EOF {
 			break
@@ -1556,6 +1622,7 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 			return retryable("%v", rerr)
 		}
 	}
+	flush()
 	ts.mu.Lock()
 	if ts.task.Total == 0 || compressed {
 		ts.task.Total = pos

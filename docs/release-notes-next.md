@@ -17,6 +17,9 @@
 - **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0；`initialize`/`tools/list`/`tools/call`；工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`，兼容 `chunk_download*` 别名）。
 - NDJSON `version` op（版本/协议 API 握手）。
 
+## 性能
+- HTTP 分片读路径：64KiB→256KiB 读缓冲、不限速令牌桶无锁快路径、进度批量落账（1MiB/100ms，完成同锁提交并按 SegmentTotal 截断），减少系统调用与锁竞争；默认 16 连接多占约 4MiB 读缓冲。
+
 ## 修复 / 安全
 - SSRF 防护：默认拒绝私网/回环/链路本地/云元数据/CGNAT；覆盖重定向、HLS/DASH 分片、Metalink 镜像；拨号按解析 IP 防 DNS 重绑定；`--allow-private` / `allowPrivateNetwork` 显式放行（回环源任务默认允许回环）。
 - 分享页 HTML 防误下：已知网盘/视频分享页未解析出直链且返回 HTML 时任务失败并提示 yt-dlp/解析脚本；支持 Range 206 与 gzip HTML 识别；`allowHTML` 显式放行；`.html/.htm` 链接视为要网页。

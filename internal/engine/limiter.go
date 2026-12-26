@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,6 +15,9 @@ type Limiter struct {
 	burst  float64
 	tokens float64
 	last   time.Time
+	// rateAtomic 供热路径无锁判断「是否限速」：不限速时 Wait 直接返回，
+	// 避免每个读块都抢一次互斥锁（高带宽下载时每秒数千次）。
+	rateAtomic atomic.Int64
 }
 
 func NewLimiter(rate int64) *Limiter {
@@ -24,14 +28,13 @@ func NewLimiter(rate int64) *Limiter {
 
 // Rate 返回当前限速（字节/秒，0 = 不限）。
 func (l *Limiter) Rate() int64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return int64(l.rate)
+	return l.rateAtomic.Load()
 }
 
 func (l *Limiter) SetRate(rate int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.rateAtomic.Store(rate)
 	l.rate = float64(rate)
 	l.burst = l.rate / 4
 	if l.burst < 64*1024 {
@@ -45,7 +48,7 @@ func (l *Limiter) SetRate(rate int64) {
 // 采用「预支 + 等待」：令牌允许暂时为负，按欠账时间睡眠，等价于漏桶排队，
 // 多 goroutine 并发下不会互相重置令牌导致吞吐塌缩。
 func (l *Limiter) Wait(ctx context.Context, n int64) error {
-	if n <= 0 {
+	if n <= 0 || l.rateAtomic.Load() <= 0 {
 		return nil
 	}
 	for n > 0 {

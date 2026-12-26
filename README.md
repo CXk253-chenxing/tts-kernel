@@ -39,6 +39,7 @@
   终态顺序改为「落盘 → 广播 state 事件 → 再 close(doneCh)」（CLI `--json` 不再丢终态事件）；
   `serve` 的 `add`/`resolve`/`remove` 改为 goroutine 并发处理（长操作在途时 list/pause/cancel 仍立即响应，回执按 `rid` 匹配）；
   `armParentDeathSignal` 增加 `getppid()` 微窗口检查并用 `runtime.LockOSThread` 固定设置 PDEATHSIG 的线程（父进程退出/被强杀时不留下孤儿内核进程，避免拖住 Web 重启/容器退出）。
+- **HTTP 分片高速读路径**：256KiB 读缓冲（默认 16 连接约 4MiB 常驻）、不限速时令牌桶无锁快路径、进度按 1MiB/100ms 批量落账，减少 `read`/`WriteAt` 系统调用与锁竞争；限速语义与断点续传不变。
 - **内置纯 Go + Rust 流式 DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），
   找不到/不支持的编码再回退纯 Go `mp4ff`、最后回退外部 ffmpeg；`purego` 只用纯 Go；不再强制依赖外部 ffmpeg。
