@@ -50,6 +50,9 @@ type Engine struct {
 	hostSemMu sync.Mutex
 	hostSems  map[string]chan struct{}
 
+	clientMu sync.Mutex
+	clients  map[string]*http.Client
+
 	nameMu   sync.Mutex
 	reserved map[string]string // targetPath → taskID（防止并发任务选到同一文件名）
 }
@@ -331,7 +334,7 @@ func normalizeOptions(o Options) Options {
 		o.Connections = 64
 	}
 	if o.MinSegmentSize <= 0 {
-		o.MinSegmentSize = 1 << 20 // 1 MiB
+		o.MinSegmentSize = 512 << 10 // 512 KiB：中等文件也能用满默认 16 连接
 	}
 	if o.Retries < 0 {
 		o.Retries = 0

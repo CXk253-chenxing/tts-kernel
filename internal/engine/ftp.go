@@ -55,9 +55,28 @@ func dialFTPWithTLS(ctx context.Context, u *url.URL, insecureSkipVerify bool) (*
 }
 
 // copyToFile 把 r 从 offset 起顺序写入 fh 并更新进度。
+// 与 HTTP 分片读路径一致：256KiB 缓冲 + 批量进度落账，减少 read/WriteAt 系统调用
+// 与 ts.mu 锁次数；FTP/SFTP 在 proot/弱设备上尤其受益。
 func (e *Engine) copyToFile(ctx context.Context, ts *taskState, fh *os.File, r io.Reader, offset int64) (int64, error) {
-	buf := make([]byte, 64*1024)
+	// SFTP 的 pkg/sftp File.Read 会把 >32KiB 的读拆成多个并发请求（最多 64 个在途）；
+	// 1MiB 缓冲能让高延迟链路上同时有 ~33 个读请求在途，显著提升 SFTP 吞吐。
+	// FTP 单连接也受益于更少的 read/WriteAt 系统调用。每任务常驻 1MiB。
+	buf := make([]byte, 1<<20)
 	pos := offset
+	var pending int64
+	pendingAt := time.Now()
+	flush := func() {
+		if pending == 0 {
+			return
+		}
+		ts.mu.Lock()
+		ts.done += pending
+		pending = 0
+		ts.mu.Unlock()
+		pendingAt = time.Now()
+	}
+	// 无论正常结束还是出错，已写入的字节都要落账，保证续传进度准确。
+	defer flush()
 	for {
 		n, rerr := r.Read(buf)
 		if n > 0 {
@@ -68,9 +87,10 @@ func (e *Engine) copyToFile(ctx context.Context, ts *taskState, fh *os.File, r i
 				return pos, werr
 			}
 			pos += int64(n)
-			ts.mu.Lock()
-			ts.done += int64(n)
-			ts.mu.Unlock()
+			pending += int64(n)
+			if pending >= segmentProgressBytes || time.Since(pendingAt) >= segmentProgressInterval {
+				flush()
+			}
 		}
 		if rerr == io.EOF {
 			return pos, nil

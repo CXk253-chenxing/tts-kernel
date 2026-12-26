@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,6 +169,99 @@ func TestHLSAES128LargeSegmentStreaming(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
 	if !bytes.Equal(got, plain) {
 		t.Fatalf("large aes hls mismatch: got %d bytes want %d", len(got), len(plain))
+	}
+}
+
+func TestDASHAudioVideoTracksDownloadInParallel(t *testing.T) {
+	m := map[string][]byte{
+		"/manifest.mpd": []byte(`<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT4S" type="static">
+  <Period>
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <Representation id="v" bandwidth="1000">
+        <SegmentTemplate timescale="1" duration="2" startNumber="1" initialization="v-init.mp4" media="v$Number$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio">
+      <Representation id="a" bandwidth="100">
+        <SegmentTemplate timescale="1" duration="2" startNumber="1" initialization="a-init.mp4" media="a$Number$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`),
+		"/v-init.mp4": []byte("VINIT"),
+		"/v1.m4s":     []byte("v1"),
+		"/v2.m4s":     []byte("v2"),
+		"/a-init.mp4": []byte("AINIT"),
+		"/a1.m4s":     []byte("a1"),
+		"/a2.m4s":     []byte("a2"),
+	}
+	audioSeen := make(chan struct{})
+	var audioOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v") {
+			// 视频轨请求必须等到音频轨请求出现：串行下载会等到超时失败
+			select {
+			case <-audioSeen:
+			case <-time.After(2 * time.Second):
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/a") {
+			audioOnce.Do(func() { close(audioSeen) })
+		}
+		if data, ok := m[r.URL.Path]; ok {
+			_, _ = w.Write(data)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	task, _ := eng.Add(srv.URL+"/manifest.mpd", Options{Dir: dir, Connections: 4, MuxMode: "none"})
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	if len(done.Files) != 2 {
+		t.Fatalf("expected 2 track files, got %v", done.Files)
+	}
+	if v, _ := os.ReadFile(done.Files[0]); string(v) != "VINITv1v2" {
+		t.Fatalf("video track = %q", v)
+	}
+	if a, _ := os.ReadFile(done.Files[1]); string(a) != "AINITa1a2" {
+		t.Fatalf("audio track = %q", a)
+	}
+}
+
+func TestHLSAES128RustDecryptPath(t *testing.T) {
+	tool := findRustTool()
+	if tool == "" {
+		t.Skip("未找到 dsh-dl-rs，跳过 Rust 解密路径测试")
+	}
+	key := []byte("0123456789abcdef")
+	plain := bytes.Repeat([]byte("rust-decrypt-0123456789"), 1<<16) // ~1.3MiB
+	iv := seqIV(7)
+	enc := encryptAES128(t, plain, key, iv)
+	dst := filepath.Join(t.TempDir(), "plain.bin")
+	k := &hlsKey{method: "AES-128", uri: "key.bin"}
+	n, err := (&Engine{}).decryptHLSToFile(context.Background(), bytes.NewReader(enc), dst, key, k, 7)
+	if err != nil {
+		t.Fatalf("Rust decrypt: %v", err)
+	}
+	if n != int64(len(plain)) {
+		t.Fatalf("Rust decrypt size=%d want %d", n, len(plain))
+	}
+	got, _ := os.ReadFile(dst)
+	if !bytes.Equal(got, plain) {
+		t.Fatalf("Rust decrypt content mismatch")
 	}
 }
 

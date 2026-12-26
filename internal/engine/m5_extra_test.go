@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -85,6 +86,77 @@ func TestMirrorsSortedByLatency(t *testing.T) {
 	}
 	if done.Mirrors[0] != fast2.URL+"/f.bin" {
 		t.Fatalf("mirrors not sorted by latency: %v", done.Mirrors)
+	}
+}
+
+func TestMirrorProbesRunConcurrently(t *testing.T) {
+	payload := makePayload(256 << 10)
+	primary := rangeServer(payload, `"p"`, true)
+	defer primary.Close()
+	const mirrorCount = 3
+	var arrived int32
+	ready := make(chan struct{})
+	servers := make([]*httptest.Server, mirrorCount)
+	for i := range servers {
+		servers[i] = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Range") == "bytes=0-0" {
+				if atomic.AddInt32(&arrived, 1) == mirrorCount {
+					close(ready)
+				}
+				select {
+				case <-ready:
+				case <-time.After(2 * time.Second):
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			http.ServeContent(w, r, "f.bin", time.Time{}, bytes.NewReader(payload))
+		}))
+	}
+	for _, s := range servers {
+		defer s.Close()
+	}
+	mirrors := make([]string, 0, mirrorCount)
+	for _, s := range servers {
+		mirrors = append(mirrors, s.URL+"/f.bin")
+	}
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	task, err := eng.Add(primary.URL+"/f.bin", Options{
+		Dir: dir, Connections: 2, MinSegmentSize: 16 << 10, Mirrors: mirrors,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	if len(done.Mirrors) != mirrorCount {
+		t.Fatalf("镜像探测应并发执行（串行时首个探测会等不到其它镜像而失败）：mirrors=%v", done.Mirrors)
+	}
+}
+
+func TestClientForCachesBySecurityKey(t *testing.T) {
+	eng := New(t.TempDir(), nil)
+	a := eng.clientFor(Options{})
+	b := eng.clientFor(Options{})
+	if a != b {
+		t.Fatal("相同选项应复用同一个 http.Client（连接池/TLS 会话复用）")
+	}
+	if c := eng.clientFor(Options{Proxy: "http://127.0.0.1:8888"}); c == a {
+		t.Fatal("代理设置不同不应复用 client")
+	}
+	if d := eng.clientFor(Options{HTTPMode: "h2"}); d == a {
+		t.Fatal("HTTP/2 模式不同不应复用 client")
+	}
+	if e := eng.clientFor(Options{AllowPrivateNetwork: true}); e == a {
+		t.Fatal("allowPrivateNetwork 不同不应复用 client（安全策略不同）")
 	}
 }
 

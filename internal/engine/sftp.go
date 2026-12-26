@@ -123,6 +123,48 @@ func dialSFTP(ctx context.Context, u *url.URL, opts Options) (*ssh.Client, *sftp
 	return sshConn, sc, nil
 }
 
+// sftpWriter 把 io.Writer 适配到 fh.WriteAt（绝对偏移）+ 限速 + 批量进度。
+// 用于 pkg/sftp File.WriteTo：它会把读取拆成最多 64 个并发 SFTP 请求，
+// 比逐块 Read 更适合高延迟链路。
+type sftpWriter struct {
+	ctx       context.Context
+	e         *Engine
+	ts        *taskState
+	fh        *os.File
+	pos       int64
+	pending   int64
+	pendingAt time.Time
+}
+
+func (w *sftpWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := w.e.throttle(w.ctx, w.ts, int64(len(p))); err != nil {
+		return 0, err
+	}
+	if _, err := w.fh.WriteAt(p, w.pos); err != nil {
+		return 0, err
+	}
+	w.pos += int64(len(p))
+	w.pending += int64(len(p))
+	if w.pending >= segmentProgressBytes || time.Since(w.pendingAt) >= segmentProgressInterval {
+		w.flush()
+	}
+	return len(p), nil
+}
+
+func (w *sftpWriter) flush() {
+	if w.pending == 0 {
+		return
+	}
+	w.ts.mu.Lock()
+	w.ts.done += w.pending
+	w.ts.mu.Unlock()
+	w.pending = 0
+	w.pendingAt = time.Now()
+}
+
 // downloadSFTP 通过 SFTP 下载（单连接 + 断点续传）。
 func (e *Engine) downloadSFTP(ctx context.Context, ts *taskState, opts Options) error {
 	ts.mu.Lock()
@@ -212,7 +254,10 @@ func (e *Engine) downloadSFTP(ctx context.Context, ts *taskState, opts Options) 
 			}
 		}
 		stop := e.startProgressTicker(ts)
-		_, cerr := e.copyToFile(ctx, ts, fh, rf, offset)
+		// pkg/sftp File.WriteTo：并发预读（最多 64 个在途请求）并顺序写出
+		w := &sftpWriter{ctx: ctx, e: e, ts: ts, fh: fh, pos: offset, pendingAt: time.Now()}
+		_, cerr := rf.WriteTo(w)
+		w.flush()
 		stop()
 		if cerr != nil {
 			return cerr

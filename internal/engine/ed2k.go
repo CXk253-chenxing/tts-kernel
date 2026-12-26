@@ -67,6 +67,10 @@ func (e *Engine) downloadED2K(ctx context.Context, ts *taskState, opts Options) 
 	settings.EnableDHT = true
 	settings.EnableUPnP = false
 	settings.ReconnectToServer = true
+	// 提高 ED2K 对源并发与候选 peer 池，热门文件能同时从更多 peer 拉取（默认 20 连接 / 100 peer）。
+	settings.SessionConnectionsLimit = 50
+	settings.MaxPeerListSize = 300
+	settings.MaxConnectionsPerSecond = 20
 	client := goed2k.NewClient(settings)
 	if err := client.Start(); err != nil {
 		return err

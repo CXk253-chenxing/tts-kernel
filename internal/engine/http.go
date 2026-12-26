@@ -37,6 +37,10 @@ var httpClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
+		// 默认 4KiB 读缓冲会让每个 256KiB 的 body.Read 触发几十次 read 系统调用；
+		// 与分片读缓冲对齐后一次 read 基本能填满，回环/高带宽链路减少 syscall 开销。
+		// 每连接多占 256KiB（默认 16 连接约 4MiB）。
+		ReadBufferSize: 256 * 1024,
 	},
 }
 
@@ -85,15 +89,30 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	case "h1", "auto":
 		useH2 = false
 	}
+	allowPrivate := allowPrivateNetwork(e, opts)
+	// 回环源任务允许回环（及其子请求/重定向回到回环），公网源任务重定向/子请求到回环仍会被 SSRF 拦截。
+	allowLoopback := allowPrivate || originLoopback(opts.originHost)
+	// 跨任务复用 Transport/Client：批量/顺序小文件不再每个任务都新建连接池和 TLS 会话，
+	// 可复用已有连接与 TLS session ticket。缓存键覆盖所有影响安全策略/路由的选项。
+	cacheKey := fmt.Sprintf("h2=%v|priv=%v|loop=%v|proxy=%s|auto=%v", useH2, allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy)
+	if opts.AutoProxy {
+		cacheKey += "|overseas=" + strings.Join(e.overseasHosts, ",")
+	}
+	e.clientMu.Lock()
+	if e.clients != nil {
+		if cached := e.clients[cacheKey]; cached != nil {
+			e.clientMu.Unlock()
+			return cached
+		}
+	}
+	e.clientMu.Unlock()
+
 	var base *http.Transport
 	if useH2 {
 		base = httpClient.Transport.(*http.Transport)
 	} else {
 		base = http1Transport
 	}
-	allowPrivate := allowPrivateNetwork(e, opts)
-	// 回环源任务允许回环（及其子请求/重定向回到回环），公网源任务重定向/子请求到回环仍会被 SSRF 拦截。
-	allowLoopback := allowPrivate || originLoopback(opts.originHost)
 	proxyHost := ""
 	var proxyURL *url.URL
 	if opts.Proxy != "" {
@@ -153,7 +172,18 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 			return nil, nil
 		}
 	}
-	return withRedirectPolicy(&http.Client{Transport: tr})
+	client := withRedirectPolicy(&http.Client{Transport: tr})
+	e.clientMu.Lock()
+	if e.clients == nil {
+		e.clients = map[string]*http.Client{}
+	}
+	if existing := e.clients[cacheKey]; existing != nil {
+		e.clientMu.Unlock()
+		return existing
+	}
+	e.clients[cacheKey] = client
+	e.clientMu.Unlock()
+	return client
 }
 
 // IsSensitiveHeader 供外部接口（MCP 等）判断/脱敏请求头名。
@@ -827,53 +857,99 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	ts.mu.Lock()
 	ts.task.Protocol = string(proto)
 	ts.mu.Unlock()
+	// 主源与所有镜像并发探测：之前逐个 probe，20 个 Metalink 镜像 / 3 个 GitHub 加速
+	// 候选会串行累加 RTT，下载迟迟不开始。这里并发探测（最多 8 个），再按延迟排序；
+	// 主源仍优先，主源失败时按候选原顺序选第一个可用的。
+	rawCandidates := make([]string, 0, len(opts.Mirrors)+len(e.mirrorPrefixes))
+	rawCandidates = append(rawCandidates, opts.Mirrors...)
+	if opts.AutoMirror {
+		for _, prefix := range e.mirrorPrefixes {
+			rawCandidates = append(rawCandidates, strings.TrimRight(prefix, "/")+"/"+t.URL)
+		}
+	}
+	candidateURLs := make([]string, 0, len(rawCandidates)+1)
+	candidateURLs = append(candidateURLs, t.URL)
+	seen := map[string]bool{t.URL: true}
+	for _, m := range rawCandidates {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		candidateURLs = append(candidateURLs, m)
+	}
+	type probeOutcome struct {
+		url  string
+		info *probeInfo
+		err  error
+		lat  time.Duration
+	}
+	outcomes := make([]probeOutcome, len(candidateURLs))
+	sem := make(chan struct{}, 8)
+	var probeWG sync.WaitGroup
+	for i, u := range candidateURLs {
+		probeWG.Add(1)
+		go func(i int, u string) {
+			defer probeWG.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				outcomes[i] = probeOutcome{url: u, err: ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			start := time.Now()
+			var mi *probeInfo
+			var merr error
+			if i == 0 {
+				// 主源走协议分派：不支持的协议（如 file://）保留原来的明确错误
+				mi, merr = e.ProbeURL(ctx, u, opts, client)
+			} else {
+				mi, merr = e.probe(ctx, u, opts, client)
+			}
+			outcomes[i] = probeOutcome{url: u, info: mi, err: merr, lat: time.Since(start)}
+		}(i, u)
+	}
+	probeWG.Wait()
+
 	primaryURL := t.URL
-	info, err := e.ProbeURL(ctx, primaryURL, opts, client)
-	if err != nil {
-		// 主源不可用（例如 Metalink 里排第一的链接已失效）：从镜像里挑一个能用的
-		for _, m := range opts.Mirrors {
-			if mi, merr := e.probe(ctx, m, opts, client); merr == nil {
-				info, err, primaryURL = mi, nil, m
+	primaryIdx := 0
+	var info *probeInfo
+	if outcomes[0].err == nil {
+		info = outcomes[0].info
+	} else {
+		// 主源不可用（例如 Metalink 里排第一的链接已失效）：按候选原顺序选第一个可用的
+		for i := 1; i < len(outcomes); i++ {
+			if outcomes[i].err == nil && outcomes[i].info != nil {
+				primaryIdx = i
+				primaryURL = outcomes[i].url
+				info = outcomes[i].info
 				break
 			}
 		}
-		if err != nil {
-			return err
+		if info == nil {
+			return outcomes[0].err
 		}
 	}
 
-	// 多源镜像：只保留「支持 Range 且总长一致」的；AutoMirror 时按前缀生成候选
-	candidates := append([]string{}, opts.Mirrors...)
-	if opts.AutoMirror {
-		for _, prefix := range e.mirrorPrefixes {
-			candidates = append(candidates, strings.TrimRight(prefix, "/")+"/"+primaryURL)
-		}
-	}
+	// 多源镜像：只保留「支持 Range 且总长一致」的；按实测延迟排序，快的镜像优先
 	type mirrorProbe struct {
 		url string
 		lat time.Duration
 	}
 	var validMirrors []mirrorProbe
-	for _, m := range candidates {
-		m = strings.TrimSpace(m)
-		if m == "" || m == primaryURL {
+	for i, o := range outcomes {
+		if i == primaryIdx || o.err != nil || o.info == nil {
 			continue
 		}
-		start := time.Now()
-		mi, merr := e.probe(ctx, m, opts, client)
-		lat := time.Since(start)
-		if merr != nil {
+		if !o.info.SupportsRange {
 			continue
 		}
-		if !mi.SupportsRange {
+		if info.Total > 0 && o.info.Total > 0 && o.info.Total != info.Total {
 			continue
 		}
-		if info.Total > 0 && mi.Total > 0 && mi.Total != info.Total {
-			continue
-		}
-		validMirrors = append(validMirrors, mirrorProbe{url: m, lat: lat})
+		validMirrors = append(validMirrors, mirrorProbe{url: o.url, lat: o.lat})
 	}
-	// 实测延迟排序，快的镜像优先
 	sort.SliceStable(validMirrors, func(i, j int) bool { return validMirrors[i].lat < validMirrors[j].lat })
 	mirrors := make([]string, 0, len(validMirrors))
 	for _, v := range validMirrors {
@@ -1007,12 +1083,22 @@ func fileSHA256(path string) (string, error) {
 // pickHTTP2 用同一 URL 的最后一段小样本分别走 HTTP/1.1 与 HTTP/2 测速，决定下载用哪个协议。
 // 只有 H2 明显更快（>1.1x）才选 H2；两只都失败时回退 H1。
 func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, total int64) bool {
+	// 小文件少采一点，避免测速本身浪费太多流量（256KiB × 2 对 2MB 文件是 25% 额外下载）；
+	// 大文件仍用 256KiB 保证 H1/H2 差异判断稳定。
 	sample := int64(256 << 10)
+	switch {
+	case total < 2<<20:
+		sample = 32 << 10
+	case total < 8<<20:
+		sample = 64 << 10
+	case total < 32<<20:
+		sample = 128 << 10
+	}
 	if total/8 < sample {
 		sample = total / 8
 	}
-	if sample < 64<<10 {
-		sample = 64 << 10
+	if sample < 32<<10 {
+		sample = 32 << 10
 	}
 	if sample > total {
 		sample = total

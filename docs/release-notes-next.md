@@ -19,6 +19,11 @@
 
 ## 性能
 - HTTP 分片读路径：64KiB→256KiB 读缓冲、不限速令牌桶无锁快路径、进度批量落账（1MiB/100ms，完成同锁提交并按 SegmentTotal 截断），减少系统调用与锁竞争；默认 16 连接多占约 4MiB 读缓冲。
+- HTTP 启动/连接：主源与镜像并发探测（最多 8 并发，Metalink/GitHub 镜像不再逐个累加 RTT）；client/Transport 按安全键跨任务复用；Transport ReadBufferSize 256KiB；H1/H2 采样按文件大小降至 32/64/128KiB；默认 minSegmentSize 512KiB。
+- DASH：分片流式写盘（并发上限 16）；视频/音频双轨并行下载（3:1 连接拆分）；去掉中间文件 fsync。
+- HLS：并发上限 16；AES-128 自适应解密（<4MiB Go 流式，≥4MiB Rust 流式；Rust 启用 aes_armv8 硬件加速，实测约 120MB/s）。
+- FTP/SFTP：1MiB 缓冲 + 批量进度；SFTP 使用 `File.WriteTo` 并发预读（最多 64 个在途请求）。
+- BT/ED2K：BT 单种连接 80 / 半开 40 / 未验证缓冲 128MiB / 拨号 50/s；ED2K 会话连接 50 / peer 池 300 / 每秒连接 20。
 
 ## 修复 / 安全
 - SSRF 防护：默认拒绝私网/回环/链路本地/云元数据/CGNAT；覆盖重定向、HLS/DASH 分片、Metalink 镜像；拨号按解析 IP 防 DNS 重绑定；`--allow-private` / `allowPrivateNetwork` 显式放行（回环源任务默认允许回环）。

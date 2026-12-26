@@ -364,8 +364,8 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	if conns > len(entries) {
 		conns = len(entries)
 	}
-	if conns > 8 {
-		conns = 8 // 分片下载并发上限：避免大分片 × 多连接 OOM
+	if conns > 16 {
+		conns = 16 // 流式落盘后单连接内存很小；16 并发足以吃满常见 CDN，避免过高连接数被限流
 	}
 	for w := 0; w < conns; w++ {
 		wg.Add(1)

@@ -33,16 +33,17 @@ func writeAll(w io.Writer, p []byte) error {
 	return nil
 }
 
-// streamHLSPlain 把响应体流式写入 w，超过 maxHLSSegmentBytes 立即报错。
-func streamHLSPlain(body io.Reader, out io.Writer) (int64, error) {
-	limited := &io.LimitedReader{R: body, N: maxHLSSegmentBytes + 1}
+// streamPlainTo 把响应体流式写入 w，超过 maxBytes 立即报错。
+// 用于 HLS 明文分片与 DASH 分片：边读边写盘，不再整段读入内存。
+func streamPlainTo(body io.Reader, out io.Writer, maxBytes int64, what string) (int64, error) {
+	limited := &io.LimitedReader{R: body, N: maxBytes + 1}
 	buf := make([]byte, 128<<10)
 	var written int64
 	for {
 		n, rerr := limited.Read(buf)
 		if n > 0 {
-			if written+int64(n) > maxHLSSegmentBytes {
-				return written, fmt.Errorf("HLS segment exceeds %d MiB limit", maxHLSSegmentBytes>>20)
+			if written+int64(n) > maxBytes {
+				return written, fmt.Errorf("%s exceeds %d MiB limit", what, maxBytes>>20)
 			}
 			if werr := writeAll(out, buf[:n]); werr != nil {
 				return written, werr
@@ -56,6 +57,11 @@ func streamHLSPlain(body io.Reader, out io.Writer) (int64, error) {
 			return written, retryable("%v", rerr)
 		}
 	}
+}
+
+// streamHLSPlain 把响应体流式写入 w，超过 maxHLSSegmentBytes 立即报错。
+func streamHLSPlain(body io.Reader, out io.Writer) (int64, error) {
+	return streamPlainTo(body, out, maxHLSSegmentBytes, "HLS segment")
 }
 
 // streamHLSAES128 是找不到 Rust 工具时的兜底：流式 AES-128-CBC 解密。
@@ -165,19 +171,16 @@ func decryptHLSRust(ctx context.Context, tool string, body io.Reader, dst string
 	return st.Size(), nil
 }
 
-// decryptHLSToFile 用 Rust 工具优先流式解密到 dst；工具缺失时回退 Go 流式实现。
-func (e *Engine) decryptHLSToFile(ctx context.Context, body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64) (int64, error) {
+// hlsRustDecryptMinBytes 以下的 AES 分片直接用 Go 流式解密：
+// Go crypto/aes 走 ARMv8 硬件指令（实测 ~620MB/s），而 Rust aes crate 即便开启
+// aes_armv8 也约 ~120MB/s，且每段 spawn 一次进程在 proot 下还有固定开销（~10ms）。
+// 因此小/中分片用 Go 流式（内存仍只有 128KiB 缓冲）；大分片才交给 Rust，既保留
+// Rust 路径又避免拖慢常见 HLS 分片。
+const hlsRustDecryptMinBytes = 4 << 20
+
+// decryptHLSGo 是 Go 流式 AES-128-CBC 解密到 dst。
+func (e *Engine) decryptHLSGo(body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64) (int64, error) {
 	iv := ivForSegment(key, seq)
-	if tool := findRustTool(); tool != "" {
-		// 每次尝试前清掉旧输出，避免失败后残留半截文件
-		_ = os.Remove(dst)
-		n, err := decryptHLSRust(ctx, tool, body, dst, keyBytes, iv)
-		if err == nil {
-			return n, nil
-		}
-		_ = os.Remove(dst)
-		return 0, err
-	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return 0, err
@@ -192,6 +195,64 @@ func (e *Engine) decryptHLSToFile(ctx context.Context, body io.Reader, dst strin
 		return 0, serr
 	}
 	return n, nil
+}
+
+// decryptHLSAdaptive 根据分片大小选择解密实现：Content-Length 已知时直接按阈值决定；
+// 未知（chunked）时先预读至多 hlsRustDecryptMinBytes 字节，整个分片小于阈值（或没有
+// Rust 工具）用 Go 流式解密（避免每段 spawn 一次 Rust 进程的固定开销），否则把预读
+// 前缀与剩余流拼起来交给 Rust 流式解密。
+func (e *Engine) decryptHLSAdaptive(ctx context.Context, body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64, knownLength int64) (int64, error) {
+	tool := findRustTool()
+	if tool == "" {
+		return e.decryptHLSGo(body, dst, keyBytes, key, seq)
+	}
+	if knownLength > 0 {
+		if knownLength < hlsRustDecryptMinBytes {
+			return e.decryptHLSGo(body, dst, keyBytes, key, seq)
+		}
+		iv := ivForSegment(key, seq)
+		_ = os.Remove(dst)
+		written, err := decryptHLSRust(ctx, tool, body, dst, keyBytes, iv)
+		if err != nil {
+			_ = os.Remove(dst)
+			return 0, err
+		}
+		return written, nil
+	}
+	// Content-Length 未知（chunked）：预读最多阈值字节判断实际大小
+	prefix := make([]byte, hlsRustDecryptMinBytes)
+	n, rerr := io.ReadFull(body, prefix)
+	if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+		return e.decryptHLSGo(io.MultiReader(bytes.NewReader(prefix[:n]), body), dst, keyBytes, key, seq)
+	}
+	if rerr != nil {
+		return 0, retryable("%v", rerr)
+	}
+	full := io.MultiReader(bytes.NewReader(prefix), body)
+	iv := ivForSegment(key, seq)
+	_ = os.Remove(dst)
+	written, err := decryptHLSRust(ctx, tool, full, dst, keyBytes, iv)
+	if err != nil {
+		_ = os.Remove(dst)
+		return 0, err
+	}
+	return written, nil
+}
+
+// decryptHLSToFile 用 Rust 工具优先流式解密到 dst；工具缺失时回退 Go 流式实现。
+func (e *Engine) decryptHLSToFile(ctx context.Context, body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64) (int64, error) {
+	iv := ivForSegment(key, seq)
+	if tool := findRustTool(); tool != "" {
+		// 每次尝试前清掉旧输出，避免失败后残留半截文件
+		_ = os.Remove(dst)
+		n, err := decryptHLSRust(ctx, tool, body, dst, keyBytes, iv)
+		if err == nil {
+			return n, nil
+		}
+		_ = os.Remove(dst)
+		return 0, err
+	}
+	return e.decryptHLSGo(body, dst, keyBytes, key, seq)
 }
 
 // hlsSegmentToFile 下载一个 HLS 分片并（如需 AES-128）流式解密到 dst，带重试。
@@ -209,6 +270,8 @@ func (e *Engine) hlsSegmentToFile(ctx context.Context, opts Options, client *htt
 		if rerr != nil {
 			return 0, rerr
 		}
+		// 分片不要透明 gzip：保留 Content-Length 以便按大小选择 Go/Rust 解密，也避免解压开销
+		req.Header.Set("Accept-Encoding", "identity")
 		applyHeaders(req, opts)
 		if byteRange != "" {
 			parts := strings.SplitN(byteRange, "@", 2)
@@ -239,7 +302,7 @@ func (e *Engine) hlsSegmentToFile(ctx context.Context, opts Options, client *htt
 					_ = reader.Close()
 					return 0, kerr
 				}
-				n, serr = e.decryptHLSToFile(ctx, reader, dst, kb, key, seq)
+				n, serr = e.decryptHLSAdaptive(ctx, reader, dst, kb, key, seq, resp.ContentLength)
 			} else {
 				out, oerr := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 				if oerr != nil {

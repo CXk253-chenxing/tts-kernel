@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -546,7 +547,7 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 		defer os.RemoveAll(workDir)
 		stop := e.startProgressTicker(ts)
 		defer stop()
-		total, err := e.dashPlanToFile(ctx, ts, opts, client, plan, workDir, partPath)
+		total, err := e.dashPlanToFile(ctx, ts, opts, client, plan, workDir, partPath, opts.Connections)
 		if err != nil {
 			return err
 		}
@@ -602,13 +603,60 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 
 	vPath := filepath.Join(workDir, "video.tmp")
 	aPath := filepath.Join(workDir, "audio.tmp")
-	vBytes, err := e.dashPlanToFile(ctx, ts, opts, client, video, workDir, vPath)
-	if err != nil {
-		return err
+	// 双轨并行下载：之前 video 下完才下 audio，等于串行两遍。连接数按 3:1 分给视频/音频
+	// （总连接数仍受 opts.Connections 约束）；只有 1 个连接时退回顺序下载。
+	conns := opts.Connections
+	if conns < 1 {
+		conns = 1
 	}
-	aBytes, err := e.dashPlanToFile(ctx, ts, opts, client, audio, workDir, aPath)
-	if err != nil {
-		return err
+	if conns > 64 {
+		conns = 64
+	}
+	var vBytes, aBytes int64
+	var vErr, aErr error
+	if conns < 2 {
+		vBytes, vErr = e.dashPlanToFile(ctx, ts, opts, client, video, workDir, vPath, 1)
+		if vErr == nil {
+			aBytes, aErr = e.dashPlanToFile(ctx, ts, opts, client, audio, workDir, aPath, 1)
+		}
+	} else {
+		vConns := (conns*3 + 3) / 4
+		if vConns < 1 {
+			vConns = 1
+		}
+		if vConns >= conns {
+			vConns = conns - 1
+		}
+		aConns := conns - vConns
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			vBytes, vErr = e.dashPlanToFile(runCtx, ts, opts, client, video, workDir, vPath, vConns)
+			if vErr != nil {
+				cancel()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			aBytes, aErr = e.dashPlanToFile(runCtx, ts, opts, client, audio, workDir, aPath, aConns)
+			if aErr != nil {
+				cancel()
+			}
+		}()
+		wg.Wait()
+	}
+	if vErr != nil {
+		// 音频先失败导致视频收到 context.Canceled 时，优先报告音频的真实错误
+		if aErr != nil && errors.Is(vErr, context.Canceled) && !errors.Is(aErr, context.Canceled) {
+			return aErr
+		}
+		return vErr
+	}
+	if aErr != nil {
+		return aErr
 	}
 	totalBytes := vBytes + aBytes
 	ts.mu.Lock()
@@ -747,7 +795,9 @@ func mustOpenW(path string) *os.File {
 }
 
 // dashPlanToFile 下载一个 DASH plan 的所有分片并拼接到 outPath，返回字节数（同时累加 ts.done）。
-func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options, client *http.Client, plan *dashPlan, workDir, outPath string) (int64, error) {
+// connsOverride <= 0 时使用 opts.Connections；双轨并行时由调用方拆分连接数。
+// 分片改为流式写盘（不再整段读入内存），并发上限 16。
+func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options, client *http.Client, plan *dashPlan, workDir, outPath string, connsOverride int) (int64, error) {
 	uris := make([]string, 0, len(plan.segments)+1)
 	if plan.initURI != "" {
 		uris = append(uris, plan.initURI)
@@ -766,15 +816,18 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
-	conns := opts.Connections
+	conns := connsOverride
+	if conns <= 0 {
+		conns = opts.Connections
+	}
 	if conns < 1 {
 		conns = 1
 	}
 	if conns > len(uris) {
 		conns = len(uris)
 	}
-	if conns > 8 {
-		conns = 8 // 分片并发上限：避免大分片 × 多连接 OOM
+	if conns > 16 {
+		conns = 16 // 流式落盘后单连接内存仅约 256KiB；上限 16 兼顾吞吐与服务器压力
 	}
 	for w := 0; w < conns; w++ {
 		wg.Add(1)
@@ -785,7 +838,8 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 				if i >= len(uris) {
 					return
 				}
-				data, derr := e.fetchSmall(ctx, uris[i], opts, client)
+				segPath := filepath.Join(partDir, fmt.Sprintf("%06d.seg", i))
+				written, derr := e.fetchSegmentToFile(ctx, uris[i], segPath, opts, client)
 				if derr != nil {
 					mu.Lock()
 					if firstErr == nil {
@@ -794,7 +848,7 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 					mu.Unlock()
 					return
 				}
-				if terr := e.throttle(ctx, ts, int64(len(data))); terr != nil {
+				if terr := e.throttle(ctx, ts, written); terr != nil {
 					mu.Lock()
 					if firstErr == nil {
 						firstErr = terr
@@ -802,16 +856,8 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 					mu.Unlock()
 					return
 				}
-				if werr := os.WriteFile(filepath.Join(partDir, fmt.Sprintf("%06d.seg", i)), data, 0o644); werr != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = werr
-					}
-					mu.Unlock()
-					return
-				}
 				ts.mu.Lock()
-				ts.done += int64(len(data))
+				ts.done += written
 				ts.mu.Unlock()
 			}
 		}()
@@ -838,10 +884,62 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 		}
 		total += n
 	}
-	if err := out.Sync(); err != nil {
-		return 0, err
-	}
+	// 临时分片文件马上会被 mux/ffmpeg 读取，且最终 part 文件在 finalizeFile 会再 Sync；
+	// 这里不再对中间文件 fsync（大文件可省掉一次全量刷盘）。
 	return total, nil
+}
+
+// fetchSegmentToFile 带重试地把一个小文件/分片流式写入 dst（上限 64MiB），返回字节数。
+// 与 fetchSmall 不同：不把整个响应读进内存，边读边写盘；失败重试前清空 dst。
+func (e *Engine) fetchSegmentToFile(ctx context.Context, rawURL, dst string, opts Options, client *http.Client) (int64, error) {
+	var lastErr error
+	for attempt := 0; attempt <= opts.Retries; attempt++ {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		_ = os.Remove(dst)
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if rerr != nil {
+			return 0, rerr
+		}
+		req.Header.Set("Accept-Encoding", "identity")
+		applyHeaders(req, opts)
+		resp, derr := client.Do(req)
+		if derr != nil {
+			lastErr = retryable("%v", derr)
+		} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			lastErr = &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+			_ = resp.Body.Close()
+		} else {
+			out, oerr := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if oerr != nil {
+				_ = resp.Body.Close()
+				return 0, oerr
+			}
+			reader := newIdleTimeoutReader(resp.Body, DefaultIdleTimeout)
+			n, serr := streamPlainTo(reader, out, 64<<20, "segment")
+			cerr := out.Close()
+			_ = reader.Close()
+			if serr == nil {
+				serr = cerr
+			}
+			if serr != nil {
+				_ = os.Remove(dst)
+				lastErr = serr
+			} else {
+				return n, nil
+			}
+		}
+		if !isRetryable(lastErr) {
+			return 0, lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(backoff(attempt)):
+		}
+	}
+	return 0, lastErr
 }
 
 // fetchSmall 带重试的整段 GET。

@@ -126,7 +126,7 @@ func cmdFetch(args []string) int {
 	dir := fs.String("dir", ".", "download dir")
 	name := fs.String("name", "", "file name")
 	conns := fs.Int("conn", 16, "connections")
-	minSeg := fs.Int64("min-seg", 1<<20, "min segment size")
+	minSeg := fs.Int64("min-seg", 512<<10, "min segment size")
 	rate := fs.Int64("rate", 0, "speed limit bytes/s")
 	sha := fs.String("sha256", "", "expected sha256")
 	retries := fs.Int("retries", 3, "retries per segment")

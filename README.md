@@ -39,13 +39,16 @@
   终态顺序改为「落盘 → 广播 state 事件 → 再 close(doneCh)」（CLI `--json` 不再丢终态事件）；
   `serve` 的 `add`/`resolve`/`remove` 改为 goroutine 并发处理（长操作在途时 list/pause/cancel 仍立即响应，回执按 `rid` 匹配）；
   `armParentDeathSignal` 增加 `getppid()` 微窗口检查并用 `runtime.LockOSThread` 固定设置 PDEATHSIG 的线程（父进程退出/被强杀时不留下孤儿内核进程，避免拖住 Web 重启/容器退出）。
-- **HTTP 分片高速读路径**：256KiB 读缓冲（默认 16 连接约 4MiB 常驻）、不限速时令牌桶无锁快路径、进度按 1MiB/100ms 批量落账，减少 `read`/`WriteAt` 系统调用与锁竞争；限速语义与断点续传不变。
-- **内置纯 Go + Rust 流式 DASH 音视频合并**：`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
+- **HTTP 高速路径**：256KiB 读缓冲（默认 16 连接约 4MiB 常驻）、不限速时令牌桶无锁快路径、进度按 1MiB/100ms 批量落账；主源/镜像并发探测（最多 8 个）、client/Transport 跨任务复用、Transport 读缓冲 256KiB、H1/H2 小文件采样更省流量、默认分片 512KiB；限速语义与断点续传不变。
+- **FTP/SFTP / BT / ED2K 提速**：FTP/SFTP 1MiB 缓冲（SFTP `WriteTo` 并发预读最多 64 个在途请求）；BT 单种连接 80、半开 40、未验证缓冲 128MiB、拨号 50/s；ED2K 会话连接 50、peer 池 300、每秒连接 20。
+- **DASH 双轨并行下载 + 内置纯 Go/Rust 流式合并**：分片流式写盘、并发上限 16；视频/音频两轨并行下载（连接按 3:1 拆分）；
+  `muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），
   找不到/不支持的编码再回退纯 Go `mp4ff`、最后回退外部 ffmpeg；`purego` 只用纯 Go；不再强制依赖外部 ffmpeg。
-- **HLS 分片流式下载 / 流式 AES-128 解密**：VOD 与直播分片边下载边写入磁盘，不再整段（最多 64MiB）读入内存；
-  AES-128 分片优先由随包 Rust 工具 `dsh-dl-rs decrypt` 按 128KiB 分块流式 CBC 解密（只保留一个尾块去 PKCS#7 填充），
-  工具缺失时回退 Go 流式解密；网络请求仍走 Go 安全客户端（SSRF/Range/请求头/代理），密钥/IV 通过环境变量传递。
+- **HLS 分片流式下载 / 自适应 AES-128 解密**：VOD 与直播分片边下载边写入磁盘，不再整段（最多 64MiB）读入内存；
+  AES-128 分片按大小自适应：<4MiB 用 Go 流式解密（ARMv8 硬件 AES 更快，避免每段 spawn 进程），
+  ≥4MiB 用随包 Rust 工具 `dsh-dl-rs decrypt` 流式分块解密（已启用 `aes_armv8` 硬件加速，工具缺失回退 Go）；
+  网络请求仍走 Go 安全客户端（SSRF/Range/请求头/代理），密钥/IV 通过环境变量传递；分片并发上限 16。
 - **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；
   `BTTaskInfo`（tracker/peer/分片/流量/分享率/做种状态）与 NDJSON `btstats` op（`detail=true` 附 peer/分片明细）。
 - **FTP 目录树 / FTPES / 递归下载**：`recursive`、`maxDepth`、`maxFiles`、`includePattern`/`excludePattern`；FTP 目录树保留相对子目录；

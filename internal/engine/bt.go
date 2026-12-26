@@ -57,6 +57,14 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 	cfg.DataDir = dir
 	cfg.NoDHT = false
 	cfg.DisableTrackers = false
+	// 提高单种并发与未验证缓冲，改善热门种子的吞吐（默认 50 连接 / 64MiB）。
+	// 未验证缓冲仍有限（128MiB），避免高带宽下被分片校验拖住。
+	cfg.EstablishedConnsPerTorrent = 80
+	cfg.HalfOpenConnsPerTorrent = 40
+	cfg.TotalHalfOpenConns = 160
+	cfg.MaxUnverifiedBytes = 128 << 20
+	// 默认 10 次/秒的拨号速率在 peer 很多时会拖慢建连；提高到 50 次/秒加快找 peer。
+	cfg.DialRateLimiter = rate.NewLimiter(50, 50)
 	cfg.NoUpload = !(opts.BTSeed || opts.AutoSeed || opts.SeedOnly)
 	// 限速：优先任务级；否则用引擎级共享 BT limiter（全局 --global-rate / serve limit）
 	if opts.SpeedLimit > 0 {
