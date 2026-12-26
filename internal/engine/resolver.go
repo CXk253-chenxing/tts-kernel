@@ -825,6 +825,7 @@ func (e *Engine) ResolveOnly(ctx context.Context, rawURL string, opts Options) (
 // AddResolved 先按 opts.Resolver 解析 rawURL，再把解析出的每个条目作为独立子任务下载。
 // 未命中解析规则（或 Resolver == "none"）时直接 Add 原 URL。
 func (e *Engine) AddResolved(ctx context.Context, rawURL string, opts Options) ([]*Task, error) {
+	opts = e.applyDefaultOptions(opts)
 	items, err := e.ResolveOnly(ctx, rawURL, opts)
 	if err != nil {
 		return nil, err

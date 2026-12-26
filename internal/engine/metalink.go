@@ -170,6 +170,7 @@ func (e *Engine) AddMetalink(ctx context.Context, rawURL string, opts Options) (
 // GitHub 镜像候选注入 → Metalink 展开 / Resolver 解析（视频页、播放列表、网盘）/ FTP 目录树 / HTTP 递归展开 → 单个或多个底层任务。
 // 底层子任务通过 Add 创建（其 Options.Resolver 已被置为 none，避免二次解析）。
 func (e *Engine) AddAuto(ctx context.Context, rawURL string, opts Options) ([]*Task, error) {
+	opts = e.applyDefaultOptions(opts)
 	ApplyGithubMirror(&opts)
 	if DetectProtocol(rawURL) == ProtocolMetalink {
 		return e.AddMetalink(ctx, rawURL, opts)

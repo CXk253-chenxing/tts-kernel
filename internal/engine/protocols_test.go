@@ -151,6 +151,36 @@ func TestFTPDownload(t *testing.T) {
 	}
 }
 
+func TestFTPMultiConnectionDownload(t *testing.T) {
+	payload := makePayload(4 << 20)
+	addr, stop := startFTPServer(t, map[string][]byte{"/big.bin": payload})
+	defer stop()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	task, err := eng.Add("ftp://user:pass@"+addr+"/big.bin", Options{
+		Dir: dir, Connections: 4, MinSegmentSize: 256 << 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	if len(done.Segments) < 2 {
+		t.Fatalf("应按多连接分片下载（segments=%d）", len(done.Segments))
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
+	if shaOf(got) != shaOf(payload) {
+		t.Fatal("ftp multi-connection content mismatch")
+	}
+}
+
 // ---- 最小 SSH/SFTP 测试服务器 ----
 
 func startSFTPServer(t *testing.T, user, pass string) (string, string, func()) {

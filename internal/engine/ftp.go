@@ -173,31 +173,92 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 
 	// 只有本任务之前确实下过数据（Downloaded>0，说明是暂停/失败后的续传）才复用 .part；
 	// 新任务若遇到同名残留 .part（旧任务或其它来源留下的），不能直接 append —— 否则会把不同文件拼在一起。
+	ts.mu.Lock()
+	resuming := ts.task.Downloaded > 0
+	segResume := resuming && len(ts.task.Segments) > 0
+	ts.mu.Unlock()
 	var offset int64
-	if ts.task.Downloaded > 0 {
+	if resuming && !segResume {
 		if fi, ferr := fh.Stat(); ferr == nil {
 			offset = fi.Size()
 		}
 	}
-	if offset == 0 {
-		_ = fh.Truncate(0)
+	if segResume {
+		// 多连接分片任务：进度以 Segments 为准，不能按 .part 文件大小判断完成（分段文件提前 Truncate 到全长）
+		ts.mu.Lock()
+		var sum int64
+		for i := range ts.task.Segments {
+			seg := &ts.task.Segments[i]
+			total := seg.SegmentTotal()
+			if seg.Done < 0 {
+				seg.Done = 0
+			}
+			if seg.Done > total {
+				seg.Done = total
+			}
+			if seg.Done == total {
+				seg.Complete = true
+			}
+			sum += seg.Done
+		}
+		ts.done = sum
+		ts.mu.Unlock()
+	} else {
+		if offset == 0 {
+			_ = fh.Truncate(0)
+		}
+		if sizeErr == nil && size >= 0 && offset > size {
+			offset = 0
+			_ = fh.Truncate(0)
+		}
+		ts.mu.Lock()
+		ts.done = offset
+		ts.mu.Unlock()
 	}
-	if sizeErr == nil && size >= 0 && offset > size {
-		offset = 0
-		_ = fh.Truncate(0)
-	}
-	ts.mu.Lock()
-	ts.done = offset
-	ts.mu.Unlock()
 
-	complete := sizeErr == nil && size >= 0 && offset == size && size > 0
+	// 多连接分片任务续传时如果服务器这次 FileSize 失败（size<=0），无法按段规划：
+	// 清空分段状态回退单连接，避免文件大小未知时与稀疏 .part 混淆。
+	if segResume && (sizeErr != nil || size <= 0) {
+		ts.mu.Lock()
+		ts.task.Segments = nil
+		ts.task.Downloaded = 0
+		ts.done = 0
+		ts.mu.Unlock()
+		_ = fh.Truncate(0)
+		offset = 0
+		segResume = false
+	}
+
+	// 多连接分片下载：仅在支持 REST 且文件足够大时启用；否则回退现有单连接逻辑。
+	segmentedDone := false
+	if sizeErr == nil && size > 0 && opts.Connections > 1 && size >= opts.MinSegmentSize*2 && (segResume || offset == 0) {
+		if e.ftpRestSupported(ctx, u, opts, remotePath, size) {
+			// 多连接用独立 worker 连接；关闭主连接，避免占用服务器的额外连接配额（defer 会再次 Quit，忽略错误）
+			_ = conn.Quit()
+			if serr := e.downloadFTPSegmented(ctx, ts, opts, u, remotePath, string(DetectProtocol(rawURL)), fh, size, opts.Connections); serr != nil {
+				return serr
+			}
+			segmentedDone = true
+		} else if segResume {
+			// 服务器不支持 REST：已有分片进度无法按段续传，清空后回退单连接重下
+			ts.mu.Lock()
+			ts.task.Segments = nil
+			ts.task.Downloaded = 0
+			ts.done = 0
+			ts.mu.Unlock()
+			_ = fh.Truncate(0)
+			offset = 0
+		}
+	}
+
+	complete := segmentedDone || (sizeErr == nil && size >= 0 && offset == size && size > 0)
 	if !complete {
 		stop := e.startProgressTicker(ts)
 		var r *ftp.Response
 		if offset > 0 {
 			r, err = conn.RetrFrom(remotePath, uint64(offset))
 			if err != nil {
-				// 服务器不支持 REST：退回首部重下
+				// 服务器不支持 REST：退回首部下重
 				offset = 0
 				ts.mu.Lock()
 				ts.done = 0

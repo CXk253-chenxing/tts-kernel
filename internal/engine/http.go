@@ -502,7 +502,7 @@ func urlHasHTMLExtension(rawURL string) bool {
 
 // checkHTMLResponse 防止把分享页/错误页 HTML 当作下载文件（除非明确允许或 URL 本身就是 .html）。
 func (e *Engine) checkHTMLResponse(taskURL, primaryURL string, opts Options, info *probeInfo) error {
-	if info == nil || !info.IsHTML || opts.AllowHTML || urlHasHTMLExtension(primaryURL) || urlHasHTMLExtension(taskURL) {
+	if info == nil || !info.IsHTML || opts.AllowHTML || e.allowHTMLEnabled() || urlHasHTMLExtension(primaryURL) || urlHasHTMLExtension(taskURL) {
 		return nil
 	}
 	if opts.sharePageHint || looksLikeSharePage(taskURL) || looksLikeSharePage(primaryURL) {
@@ -1020,7 +1020,7 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 
 	// HTTP(S)：未显式指定协议时，用对端小样本测速在 HTTP/1.1 与 HTTP/2 之间自动选。
 	// 不同 CDN 的限速策略差异极大（例如 Aliyun 对 H1 限到 ~100KB/s、npmmirror 对 H2 限速）。
-	if (proto == ProtocolHTTP || proto == ProtocolHTTPS) && opts.HTTPMode == "" && !opts.HTTP2 && ts.task.Total >= 1<<20 {
+	if (proto == ProtocolHTTP || proto == ProtocolHTTPS) && (opts.HTTPMode == "" || strings.EqualFold(opts.HTTPMode, "auto")) && !opts.HTTP2 && ts.task.Total >= 1<<20 {
 		chosen := "h1"
 		if e.pickHTTP2(ctx, ts, opts, ts.task.Total) {
 			chosen = "h2"

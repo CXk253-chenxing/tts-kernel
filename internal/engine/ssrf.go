@@ -20,7 +20,7 @@ func allowPrivateNetwork(e *Engine, opts Options) bool {
 	if opts.AllowPrivateNetwork || os.Getenv(envAllowPrivateNetwork) == "1" || os.Getenv(envAllowPrivateNetwork) == "true" {
 		return true
 	}
-	return e != nil && e.allowPrivateNetwork
+	return e.allowPrivateNetworkEnabled()
 }
 
 // hostIsLoopback 粗略判断 host（可带端口/方括号）是否为本机回环。

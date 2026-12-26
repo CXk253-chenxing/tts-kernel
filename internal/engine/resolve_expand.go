@@ -279,6 +279,7 @@ func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options) (ite
 
 // ExpandAdd 是递归 / 目录树 / 解析器展开的统一入口（由 Lead 在 AddAuto 中接线调用）。
 func (e *Engine) ExpandAdd(ctx context.Context, rawURL string, opts Options) ([]*Task, error) {
+	opts = e.applyDefaultOptions(opts)
 	u, _ := url.Parse(strings.TrimSpace(rawURL))
 	scheme := ""
 	if u != nil {

@@ -12,7 +12,7 @@
 ## v0.6.0 变更
 
 - **MCP stdio 服务（2026-12-26）**：`tts-kernel mcp` 提供 MCP（JSON-RPC 2.0 over stdio），`initialize` / `tools/list` / `tools/call`；
-  工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`（兼容 `chunk_download*` 别名）；
+  工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols/config`（兼容 `chunk_download*` 别名）；
   与插件使用的 NDJSON `serve` 完全独立，插件访问不变。详见 `docs/mcp.md`。
 - **Resolver 解析接口（2026-12-24）**：`resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）+ `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`，
   JS 解析脚本默认由内置 **goja** 沙箱执行（不需要外部 Node.js；严格沙箱：仅 `console` 与极简 `process.argv`/`process.env.TTS_RESOLVER_URL`，无 require/fs/网络/定时器，带超时与输出上限）；
@@ -40,7 +40,8 @@
   `serve` 的 `add`/`resolve`/`remove` 改为 goroutine 并发处理（长操作在途时 list/pause/cancel 仍立即响应，回执按 `rid` 匹配）；
   `armParentDeathSignal` 增加 `getppid()` 微窗口检查并用 `runtime.LockOSThread` 固定设置 PDEATHSIG 的线程（父进程退出/被强杀时不留下孤儿内核进程，避免拖住 Web 重启/容器退出）。
 - **HTTP 高速路径**：256KiB 读缓冲（默认 16 连接约 4MiB 常驻）、不限速时令牌桶无锁快路径、进度按 1MiB/100ms 批量落账；主源/镜像并发探测（最多 8 个）、client/Transport 跨任务复用、Transport 读缓冲 256KiB、H1/H2 小文件采样更省流量、默认分片 512KiB；限速语义与断点续传不变。
-- **FTP/SFTP / BT / ED2K 提速**：FTP/SFTP 1MiB 缓冲（SFTP `WriteTo` 并发预读最多 64 个在途请求）；BT 单种连接 80、半开 40、未验证缓冲 128MiB、拨号 50/s；ED2K 会话连接 50、peer 池 300、每秒连接 20。
+- **FTP/SFTP / BT / ED2K 提速**：FTP 支持多连接分片（每 worker 独立控制连接 + `REST` 偏移，段进度持久化可续传；不支持 `REST` 回退单连接）；FTP/SFTP 1MiB 缓冲（SFTP `WriteTo` 并发预读最多 64 个在途请求）；BT 单种连接 80、半开 40、未验证缓冲 128MiB、拨号 50/s；ED2K 会话连接 50、peer 池 300、每秒连接 20。
+- **运行时开关（CLI / MCP）**：`tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]`；MCP `config` 工具（别名 `settings` / `chunk_download_config`）支持 `allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`；持久化到 `stateDir/settings.json`，新建任务自动采用，并发/限速/hostLimit 立即生效。
 - **DASH 双轨并行下载 + 内置纯 Go/Rust 流式合并**：分片流式写盘、并发上限 16；视频/音频两轨并行下载（连接按 3:1 拆分）；
   `muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
   `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），
@@ -91,7 +92,7 @@
 - **校验**：md5 / sha1 / sha256 / sha512（裸 hex / `algo:hex` / SRI base64）
 - **代理**：手动 `proxy`；`autoProxy` 境外走代理、境内直连；自定义 headers / UA / Cookie
 - **队列 + 优先级 + 批量 add**；`--resume` 启动恢复
-- **CLI**：`fetch | serve | rpc | mcp | detect | resolve | protocols | version`
+- **CLI**：`fetch | serve | rpc | mcp | detect | resolve | protocols | extensions | config | version`
 
 ## 构建 / 运行
 
@@ -250,7 +251,7 @@ Release 页面提供各平台预编译二进制（除 Android 版使用 CGO 解�
 - **代理** `Options.Proxy` / `--proxy`；**自定义请求头 / Cookie** `Options.Headers` / `--header`；`--user-agent`
 - **全局限速** `--global-rate`；任务级 `--rate`
 - **下一版发布说明草稿**：`docs/release-notes-next.md`（本地准备，未推送/未打 tag；分支合并留到发布时）。
-- **MCP 模式**：`tts-kernel mcp` 提供 MCP stdio 服务（`initialize` / `tools/list` / `tools/call`；工具 `download`/`status`/`wait`/`control`/`probe`/`resolve`/`bt`/`verify`/`extensions`/`protocols`，含 `chunk_download*` 别名）；与 `serve` 完全独立，插件访问保持原样。详见 `docs/mcp.md`。
+- **MCP 模式**：`tts-kernel mcp` 提供 MCP stdio 服务（`initialize` / `tools/list` / `tools/call`；工具 `download`/`status`/`wait`/`control`/`probe`/`resolve`/`bt`/`verify`/`extensions`/`protocols`/`config`，含 `chunk_download*` 别名）；与 `serve` 完全独立，插件访问保持原样。详见 `docs/mcp.md`。
 - **`serve` 模式**：NDJSON over stdio —— `add / resolve / pause / resume / cancel / remove / list / limit / version / extensions / register / unregister / shutdown`，事件 `progress / state / added / ok / error / resolved / version`；`--resume` 启动时自动恢复
 - 每任务 HTTP 客户端按代理配置隔离；连接槽位跨任务共享
 

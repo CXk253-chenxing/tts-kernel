@@ -47,6 +47,14 @@ type Engine struct {
 	maxTasks            int // 任务总数上限（防解析展开/批量 add 打爆内存），默认 20000
 	allowPrivateNetwork bool
 
+	// settingsMu 保护运行期可切换设置（settings / allowPrivateNetwork / hostLimit）
+	settingsMu              sync.RWMutex
+	settings                Settings
+	baseAllowPrivateNetwork bool
+	baseMaxConcurrent       int
+	baseGlobalRate          int64
+	baseHostLimit           int
+
 	hostSemMu sync.Mutex
 	hostSems  map[string]chan struct{}
 
@@ -85,7 +93,9 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 	e := &Engine{tasks: map[string]*taskState{}, stateDir: stateDir, emit: emit,
 		maxConcurrent: cfg.MaxConcurrent, hostLimit: cfg.HostLimit, mirrorPrefixes: cfg.MirrorPrefixes,
 		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers,
-		allowPrivateNetwork: cfg.AllowPrivateNetwork}
+		allowPrivateNetwork:     cfg.AllowPrivateNetwork,
+		baseAllowPrivateNetwork: cfg.AllowPrivateNetwork,
+		baseMaxConcurrent:       cfg.MaxConcurrent, baseGlobalRate: cfg.GlobalRate, baseHostLimit: cfg.HostLimit}
 	if e.hostLimit <= 0 {
 		e.hostLimit = 32
 	}
@@ -103,12 +113,44 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 		e.btGlobal = rate.NewLimiter(rate.Limit(cfg.GlobalRate), int(burst))
 	}
 	_ = os.MkdirAll(e.stateDir, 0o755)
+	e.loadSettingsFile()
+	e.applyEngineRuntimeSettings()
 	e.loadStates()
 	return e
 }
 
 // HostLimit 返回每主机连接上限。
-func (e *Engine) HostLimit() int { return e.hostLimit }
+func (e *Engine) HostLimit() int {
+	e.settingsMu.RLock()
+	defer e.settingsMu.RUnlock()
+	return e.hostLimit
+}
+
+// SetHostLimit 修改每主机连接上限（1~1024）；已存在的 per-host 信号量会被重置，
+// 新请求按新上限限流，已在途请求仍使用旧槽位正常释放。
+func (e *Engine) SetHostLimit(n int) error {
+	if n < 1 || n > 1024 {
+		return fmt.Errorf("hostLimit 必须在 1~1024")
+	}
+	e.setHostLimitValue(n)
+	return nil
+}
+
+func (e *Engine) setHostLimitValue(n int) {
+	if n <= 0 {
+		n = 32
+	}
+	e.settingsMu.Lock()
+	if e.hostLimit == n {
+		e.settingsMu.Unlock()
+		return
+	}
+	e.hostLimit = n
+	e.settingsMu.Unlock()
+	e.hostSemMu.Lock()
+	e.hostSems = map[string]chan struct{}{}
+	e.hostSemMu.Unlock()
+}
 
 // GlobalLimiter 返回全局限速器。
 func (e *Engine) GlobalLimiter() *Limiter { return e.globalLim }
@@ -220,6 +262,7 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	if url == "" {
 		return nil, fmt.Errorf("empty url")
 	}
+	opts = e.applyDefaultOptions(opts)
 	opts = normalizeOptions(opts)
 	// 记录任务主 URL 的 host：后续子请求（镜像/分片/重定向）跨 host 时据此剥离敏感请求头。
 	// 必须写进任务 Options，下载各协议路径都会重新读取它（只在 download() 局部设置会漏给镜像）。
@@ -570,10 +613,13 @@ func (e *Engine) ResumeAll() {
 
 // acquireHostSlot 取得某个 host 的连接槽位（每主机连接上限）；返回的 release 必须在请求结束时调用。
 func (e *Engine) acquireHostSlot(host string) func() {
+	e.settingsMu.RLock()
+	limit := e.hostLimit
+	e.settingsMu.RUnlock()
 	e.hostSemMu.Lock()
 	ch, ok := e.hostSems[host]
 	if !ok {
-		ch = make(chan struct{}, e.hostLimit)
+		ch = make(chan struct{}, limit)
 		e.hostSems[host] = ch
 	}
 	e.hostSemMu.Unlock()

@@ -111,7 +111,7 @@ func (s *mcpServer) handleRequest(req mcpRequest) (any, *mcpRPCError) {
 				"logging":   map[string]any{},
 			},
 			"serverInfo":   map[string]any{"name": "tts-kernel", "version": kernelVersion},
-			"instructions": "TTS Kernel MCP 服务：提供 download/status/wait/control/probe/resolve/bt/verify/extensions 工具；与插件使用的 NDJSON serve 协议相互独立。",
+			"instructions": "TTS Kernel MCP 服务：提供 download/status/wait/control/probe/resolve/bt/verify/extensions/config 工具；与插件使用的 NDJSON serve 协议相互独立。config 可切换 allowPrivateNetwork/allowHTML/httpMode/muxMode/proxy/autoProxy/maxConcurrent/globalRate 等全局开关。",
 		}, nil
 	case "notifications/initialized", "notifications/cancelled", "notifications/roots/list_changed":
 		return nil, nil
@@ -179,6 +179,8 @@ func (s *mcpServer) handleToolCall(raw json.RawMessage) (any, *mcpRPCError) {
 		return mcpToolOK(map[string]any{"extensions": engine.ListExtensions(), "features": engine.ListFeatures()}), nil
 	case "protocols":
 		return mcpToolOK(map[string]any{"protocols": engine.Protocols()}), nil
+	case "config":
+		return s.toolConfig(args), nil
 	default:
 		return nil, &mcpRPCError{Code: -32602, Message: "Unknown tool: " + params.Name}
 	}
@@ -575,6 +577,75 @@ func (s *mcpServer) toolVerify(args map[string]json.RawMessage) mcpToolResult {
 
 // ---- tool definitions ----
 
+// toolConfig 是 MCP 的运行时开关/默认值工具：get/set/unset/toggle/reset。
+func (s *mcpServer) toolConfig(args map[string]json.RawMessage) mcpToolResult {
+	action := strings.ToLower(mcpString(args, "action"))
+	if action == "" {
+		action = "get"
+	}
+	key := mcpString(args, "key")
+	fail := func(format string, a ...any) mcpToolResult {
+		return mcpToolText(fmt.Sprintf(format, a...))
+	}
+	okView := func() mcpToolResult {
+		v := s.eng.SettingsView()
+		v["ok"] = true
+		return mcpToolOK(v)
+	}
+	switch action {
+	case "get", "list":
+		return mcpToolOK(s.eng.SettingsView())
+	case "set":
+		if key == "" {
+			return fail("config set 需要 key")
+		}
+		raw, ok := args["value"]
+		if !ok {
+			return fail("config set 需要 value")
+		}
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return fail("value 不是合法 JSON：%v", err)
+		}
+		if err := s.eng.SetSetting(key, value); err != nil {
+			return fail("config set 失败：%v", err)
+		}
+		return okView()
+	case "unset":
+		if key == "" {
+			return fail("config unset 需要 key")
+		}
+		if err := s.eng.UnsetSetting(key); err != nil {
+			return fail("config unset 失败：%v", err)
+		}
+		return okView()
+	case "toggle":
+		if key == "" {
+			return fail("config toggle 需要 key")
+		}
+		spec, ok := engine.SupportedSettings()[key]
+		if !ok {
+			return fail("config toggle: 不支持的开关 %q", key)
+		}
+		if spec.Type != "bool" {
+			return fail("config toggle 只支持布尔开关: %s 是 %s", key, spec.Type)
+		}
+		eff, _ := s.eng.SettingsView()["effective"].(map[string]any)
+		cur, _ := eff[key].(bool)
+		if err := s.eng.SetSetting(key, !cur); err != nil {
+			return fail("config toggle 失败：%v", err)
+		}
+		return okView()
+	case "reset":
+		if err := s.eng.ResetSettings(); err != nil {
+			return fail("config reset 失败：%v", err)
+		}
+		return okView()
+	default:
+		return fail("未知 config action %q（可用 get/set/unset/toggle/reset）", action)
+	}
+}
+
 var mcpToolAliases = map[string]string{
 	"chunk_download":         "download",
 	"chunk_download_status":  "status",
@@ -585,6 +656,8 @@ var mcpToolAliases = map[string]string{
 	"chunk_download_bt":      "bt",
 	"chunk_download_verify":  "verify",
 	"list":                   "status",
+	"settings":               "config",
+	"chunk_download_config":  "config",
 }
 
 func mcpToolDefinitions() []map[string]any {
@@ -705,6 +778,15 @@ func mcpToolDefinitions() []map[string]any {
 		{"name": "verify", "description": "校验本地文件摘要（md5/sha1/sha256/sha512）。", "inputSchema": verifySchema},
 		{"name": "extensions", "description": "列出已注册的扩展与功能。", "inputSchema": extSchema},
 		{"name": "protocols", "description": "列出支持的协议及其实现状态。", "inputSchema": extSchema},
+		{"name": "config", "description": "运行时开关/默认值：get 查看；set/toggle/unset/reset 修改（持久化到 stateDir/settings.json，立即生效）；支持 allowPrivateNetwork/allowHTML/maxConcurrent/globalRate/hostLimit/connections/minSegmentSize/httpMode/muxMode/proxy/autoProxy/resolver/jsRuntime/githubMirrorAuto/verifyResume。", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"action": map[string]any{"type": "string", "enum": []string{"get", "set", "unset", "toggle", "reset"}, "description": "动作（默认 get）"},
+				"key":    map[string]any{"type": "string", "description": "开关名（set/unset/toggle 需要）"},
+				"value":  map[string]any{"description": "set 的值（bool/int/string；也可用字符串 true/false）"},
+			},
+			"additionalProperties": true,
+		}},
 	}
 	// 兼容插件工具名的别名（tools/call 可直接用；tools/list 也列出；按名字排序保证输出稳定）
 	aliases := make([]string, 0, len(mcpToolAliases))

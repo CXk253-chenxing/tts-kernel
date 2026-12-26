@@ -47,7 +47,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	for _, tool := range tools {
 		found[fmt.Sprint(tool["name"])] = true
 	}
-	for _, want := range []string{"download", "status", "wait", "control", "probe", "resolve", "bt", "verify", "extensions", "chunk_download"} {
+	for _, want := range []string{"download", "status", "wait", "control", "probe", "resolve", "bt", "verify", "extensions", "protocols", "config", "settings", "chunk_download", "chunk_download_config"} {
 		if !found[want] {
 			t.Errorf("tools/list 缺少 %s", want)
 		}
@@ -63,6 +63,57 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	}
 	if res, err := srv.handleRequest(mcpRequest{JSONRPC: "2.0", Method: "notifications/initialized"}); err != nil || res != nil {
 		t.Fatalf("通知不应产生响应：%v %v", res, err)
+	}
+}
+
+func TestMCPConfigTool(t *testing.T) {
+	srv, _ := newTestMCPServer(t)
+	call := func(args string) mcpToolResult {
+		t.Helper()
+		params, _ := json.Marshal(map[string]any{
+			"name": "config", "arguments": json.RawMessage(args),
+		})
+		res, rpcErr := srv.handleRequest(mcpRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call", Params: params})
+		if rpcErr != nil {
+			t.Fatalf("tools/call config rpc error: %+v", rpcErr)
+		}
+		return res.(mcpToolResult)
+	}
+	r := call(`{"action":"set","key":"connections","value":4}`)
+	if r.IsError {
+		t.Fatalf("config set 失败: %+v", r)
+	}
+	sc := r.StructuredContent.(map[string]any)
+	eff := sc["effective"].(map[string]any)
+	if eff["connections"] != 4 {
+		t.Fatalf("connections 未生效: %v", eff)
+	}
+	r = call(`{"action":"toggle","key":"allowHTML"}`)
+	if r.IsError || r.StructuredContent.(map[string]any)["effective"].(map[string]any)["allowHTML"] != true {
+		t.Fatalf("toggle allowHTML 失败: %+v", r)
+	}
+	r = call(`{"action":"get"}`)
+	if r.IsError || r.StructuredContent.(map[string]any)["settings"].(map[string]any)["allowHTML"] != true {
+		t.Fatalf("config get 失败: %+v", r)
+	}
+	r = call(`{"action":"unset","key":"connections"}`)
+	if r.IsError || r.StructuredContent.(map[string]any)["effective"].(map[string]any)["connections"] != 8 {
+		t.Fatalf("unset connections 后应回退 8: %+v", r)
+	}
+	r = call(`{"action":"reset"}`)
+	if r.IsError || len(r.StructuredContent.(map[string]any)["settings"].(map[string]any)) != 0 {
+		t.Fatalf("config reset 失败: %+v", r)
+	}
+	for _, bad := range []string{
+		`{"action":"set","key":"noSuchKey","value":1}`,
+		`{"action":"set","key":"connections","value":100}`,
+		`{"action":"toggle","key":"connections"}`,
+		`{"action":"bogus"}`,
+	} {
+		r = call(bad)
+		if !r.IsError {
+			t.Errorf("非法 config 参数应报错: %s => %+v", bad, r)
+		}
 	}
 }
 

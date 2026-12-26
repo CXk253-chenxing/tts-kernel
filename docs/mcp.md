@@ -50,8 +50,44 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `verify`（`chunk_download_verify`） | 校验本地文件：`path` + `checksum`（裸 hex / `algo:hex` / SRI） |
 | `extensions` | 列出已注册扩展与功能 |
 | `protocols` | 列出支持的协议及实现状态 |
+| `config`（`settings` / `chunk_download_config`） | 运行时开关/默认值：`action` 为 `get`/`set`/`unset`/`toggle`/`reset`，`key` 为开关名，`value` 为 `set` 的值；持久化到 `stateDir/settings.json` |
 
-工具名既支持短名（`download` 等），也支持与插件一致的 `chunk_download*` 别名，以及 `list`（等价 `status`）。
+工具名既支持短名（`download` 等），也支持与插件一致的 `chunk_download*` 别名，以及 `list`（等价 `status`）、`settings`（等价 `config`）。
+
+## 运行时开关（`config`）
+
+可切换的开关：
+
+| key | 类型 | 说明 |
+|---|---|---|
+| `allowPrivateNetwork` | bool | 全局允许内网/回环/链路本地地址（SSRF 放行；默认 false，高风险） |
+| `allowHTML` | bool | 全局允许 HTML 响应当文件下载（默认 false） |
+| `maxConcurrent` | int | 同时下载任务数上限（0=不限；立即生效） |
+| `globalRate` | int | 全局限速（字节/秒；立即生效） |
+| `hostLimit` | int | 每 host 最大连接数（1~1024；立即生效并重置 host 信号量） |
+| `connections` | int | 新任务默认并发连接数（1~64） |
+| `minSegmentSize` | int | 新任务默认最小分片字节（16KiB~1GiB，默认 512KiB） |
+| `httpMode` | `auto`/`h1`/`h2` | 新任务默认 HTTP 协议（`auto` 仍会做 H1/H2 小样本测速） |
+| `muxMode` | `auto`/`purego`/`ffmpeg`/`none` | 新任务 DASH 合并默认模式 |
+| `proxy` | string | 新任务默认代理（http/https URL） |
+| `autoProxy` | bool | 新任务默认境外走代理、境内直连 |
+| `resolver` | `auto`/`ytdlp`/`js`/`command`/`none` | 新任务默认解析器 |
+| `jsRuntime` | `auto`/`goja`/`node` | 新任务默认 JS 解析运行环境 |
+| `githubMirrorAuto` | bool | 新任务默认附加内置 GitHub 镜像候选 |
+| `verifyResume` | bool | 新任务默认续传时按段 SHA-256 校验 |
+
+示例：
+
+```json
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"config","arguments":{"action":"get"}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"config","arguments":{"action":"set","key":"allowHTML","value":true}}}
+{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"config","arguments":{"action":"toggle","key":"verifyResume"}}}
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"config","arguments":{"action":"unset","key":"allowHTML"}}}
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"config","arguments":{"action":"reset"}}}
+```
+
+> 全局开关只作为**新任务的默认值**（任务显式给出的字段优先；布尔开关是 OR 语义，全局设为 true 后单任务无法再设 false，需要关闭时先 `unset`/`set false`）。
+> `settings.json` 位于该实例的 `--state` 目录；CLI/MCP 必须使用与目标内核实例相同的 `--state` 才能共享设置。
 
 ## 示例
 

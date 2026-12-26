@@ -37,13 +37,15 @@ func usage() {
   tts-kernel resolve <url> [选项]    只解析（yt-dlp / JS 脚本 / 自定义命令 / FTP 目录树 / 网页递归），打印解析出的直链列表
   tts-kernel protocols               列出协议支持状态
   tts-kernel extensions              列出已注册扩展与功能（--extension 加载清单）
+  tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]
+                                      运行时开关/默认值（持久化到 stateDir/settings.json）
   tts-kernel version
 
 选项：
   --dir <目录>         下载目录（默认 .）
   --name <文件名>      指定文件名（默认按 Content-Disposition / URL 推断）
   --conn <n>           连接数（默认 8）
-  --min-seg <字节>     最小分片（默认 1MiB）
+  --min-seg <字节>     最小分片（默认 512KiB）
   --rate <字节/秒>     限速，0 不限（默认 0）
   --sha256 <hex>       完成后校验
   --retries <n>        每分片重试次数（默认 3）
@@ -115,6 +117,8 @@ func main() {
 		os.Exit(cmdExtensions(os.Args[2:]))
 	case "protocols":
 		os.Exit(cmdProtocols(os.Args[2:]))
+	case "config":
+		os.Exit(cmdConfig(os.Args[2:]))
 	default:
 		usage()
 		os.Exit(2)

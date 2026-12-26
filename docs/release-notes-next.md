@@ -17,7 +17,9 @@
 - **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0；`initialize`/`tools/list`/`tools/call`；工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`，兼容 `chunk_download*` 别名）。
 - NDJSON `version` op（版本/协议 API 握手）。
 
-## 性能
+## 新增 / 性能
+- **CLI/MCP 运行时开关**：`tts-kernel config` 与 MCP `config` 工具（别名 `settings`/`chunk_download_config`）支持 get/set/unset/toggle/reset，持久化到 `stateDir/settings.json`；覆盖 `allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`。
+- FTP 多连接分片下载：每 worker 独立控制连接 + `REST` 偏移，段进度持久化/可续传，`REST` 不支持回退单连接。
 - HTTP 分片读路径：64KiB→256KiB 读缓冲、不限速令牌桶无锁快路径、进度批量落账（1MiB/100ms，完成同锁提交并按 SegmentTotal 截断），减少系统调用与锁竞争；默认 16 连接多占约 4MiB 读缓冲。
 - HTTP 启动/连接：主源与镜像并发探测（最多 8 并发，Metalink/GitHub 镜像不再逐个累加 RTT）；client/Transport 按安全键跨任务复用；Transport ReadBufferSize 256KiB；H1/H2 采样按文件大小降至 32/64/128KiB；默认 minSegmentSize 512KiB。
 - DASH：分片流式写盘（并发上限 16）；视频/音频双轨并行下载（3:1 连接拆分）；去掉中间文件 fsync。
