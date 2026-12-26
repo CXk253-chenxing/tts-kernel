@@ -2,9 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,5 +335,50 @@ func TestServeRPCStartStatusStop(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve 未退出")
+	}
+}
+
+// TestCmdDetectAllowPrivate：detect 子命令支持 --state 与 --allow-private（与 fetch/resolve 一致）。
+func TestCmdDetectAllowPrivate(t *testing.T) {
+	payload := bytes.Repeat([]byte("d"), 4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if rng := r.Header.Get("Range"); rng != "" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(payload)))
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[:1])
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	code := cmdDetect([]string{"--state", t.TempDir(), "--allow-private", srv.URL + "/x.bin"})
+	_ = w.Close()
+	os.Stdout = old
+	raw, _ := io.ReadAll(r)
+	_ = r.Close()
+	if code != 0 {
+		t.Fatalf("detect 退出码=%d out=%s", code, raw)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("detect 输出不是 JSON: %v %s", err, raw)
+	}
+	if out["protocol"] != "http" || out["total"] != float64(len(payload)) {
+		t.Fatalf("detect 结果不对: %v", out)
 	}
 }

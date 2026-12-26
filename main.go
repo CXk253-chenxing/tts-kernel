@@ -1040,6 +1040,8 @@ func cmdDetect(args []string) int {
 	headers := headerFlag{}
 	fs.Var(&headers, "header", "custom header k:v")
 	ua := fs.String("user-agent", "", "user agent")
+	stateDir := fs.String("state", defaultStateDir(), "state dir")
+	detectAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
 	}
@@ -1067,10 +1069,10 @@ func cmdDetect(args []string) int {
 		_ = enc.Encode(out)
 		return 0
 	}
-	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{}, nil)
+	eng := engine.NewWithConfig(*stateDir, engine.Config{AllowPrivateNetwork: *detectAllowPrivate}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	opts := engine.Options{Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua}
+	opts := engine.Options{Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, AllowPrivateNetwork: *detectAllowPrivate}
 	// ProbeURL 需要 task 的 Options/client，这里直接用 HTTP 探测路径（等价于 add 前的预检）。
 	info, err := eng.ProbeURLWithOptions(ctx, rawURL, opts)
 	if err != nil {
