@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tts-kernel/internal/engine"
@@ -54,16 +55,18 @@ type mcpServer struct {
 	allowedRoots []string
 	defaultDir   string
 	allowHTML    bool
+	hub          *rpcHub
 }
 
 type mcpServerConfig struct {
 	allowedRoots []string
 	defaultDir   string
 	allowHTML    bool
+	hub          *rpcHub
 }
 
 func newMCPServer(eng *engine.Engine, cfg mcpServerConfig) *mcpServer {
-	return &mcpServer{eng: eng, allowedRoots: cfg.allowedRoots, defaultDir: cfg.defaultDir, allowHTML: cfg.allowHTML}
+	return &mcpServer{eng: eng, allowedRoots: cfg.allowedRoots, defaultDir: cfg.defaultDir, allowHTML: cfg.allowHTML, hub: cfg.hub}
 }
 
 func mcpToolText(s string) mcpToolResult {
@@ -111,7 +114,7 @@ func (s *mcpServer) handleRequest(req mcpRequest) (any, *mcpRPCError) {
 				"logging":   map[string]any{},
 			},
 			"serverInfo":   map[string]any{"name": "tts-kernel", "version": kernelVersion},
-			"instructions": "TTS Kernel MCP 服务：提供 download/status/wait/control/probe/resolve/bt/verify/extensions/config 工具；与插件使用的 NDJSON serve 协议相互独立。config 可切换 allowPrivateNetwork/allowHTML/httpMode/muxMode/proxy/autoProxy/maxConcurrent/globalRate 等全局开关。",
+			"instructions": "TTS Kernel MCP 服务：提供 download/status/wait/control/probe/resolve/bt/verify/extensions/config/rpc 工具；与插件使用的 NDJSON serve 协议相互独立。config 可切换 allowPrivateNetwork/allowHTML/httpMode/muxMode/proxy/autoProxy/maxConcurrent/globalRate 等全局开关。",
 		}, nil
 	case "notifications/initialized", "notifications/cancelled", "notifications/roots/list_changed":
 		return nil, nil
@@ -181,6 +184,8 @@ func (s *mcpServer) handleToolCall(raw json.RawMessage) (any, *mcpRPCError) {
 		return mcpToolOK(map[string]any{"protocols": engine.Protocols()}), nil
 	case "config":
 		return s.toolConfig(args), nil
+	case "rpc":
+		return s.toolRPC(args), nil
 	default:
 		return nil, &mcpRPCError{Code: -32602, Message: "Unknown tool: " + params.Name}
 	}
@@ -575,6 +580,34 @@ func (s *mcpServer) toolVerify(args map[string]json.RawMessage) mcpToolResult {
 	return out
 }
 
+// toolRPC 启动/查看/停止进程内的 aria2 JSON-RPC 兼容端点。
+func (s *mcpServer) toolRPC(args map[string]json.RawMessage) mcpToolResult {
+	if s.hub == nil {
+		return mcpToolText("rpc 不可用：当前 MCP 服务未启用 RPC 管理器")
+	}
+	action := strings.ToLower(mcpString(args, "action"))
+	if action == "" {
+		action = "status"
+	}
+	switch action {
+	case "start":
+		info, err := s.hub.start(mcpString(args, "listen"), mcpString(args, "secret"))
+		if err != nil {
+			return mcpToolText("rpc start 失败: " + err.Error())
+		}
+		return mcpToolOK(map[string]any{"ok": true, "action": "start", "server": info, "servers": s.hub.status()})
+	case "status":
+		return mcpToolOK(map[string]any{"ok": true, "action": "status", "servers": s.hub.status()})
+	case "stop":
+		if err := s.hub.stop(mcpString(args, "listen")); err != nil {
+			return mcpToolText("rpc stop 失败: " + err.Error())
+		}
+		return mcpToolOK(map[string]any{"ok": true, "action": "stop", "servers": s.hub.status()})
+	default:
+		return mcpToolText("rpc action 仅支持 start/status/stop")
+	}
+}
+
 // ---- tool definitions ----
 
 // toolConfig 是 MCP 的运行时开关/默认值工具：get/set/unset/toggle/reset。
@@ -658,6 +691,8 @@ var mcpToolAliases = map[string]string{
 	"list":                   "status",
 	"settings":               "config",
 	"chunk_download_config":  "config",
+	"chunk_download_rpc":     "rpc",
+	"aria2":                  "rpc",
 }
 
 func mcpToolDefinitions() []map[string]any {
@@ -779,6 +814,15 @@ func mcpToolDefinitions() []map[string]any {
 		{"name": "verify", "description": "校验本地文件摘要（md5/sha1/sha256/sha512）。", "inputSchema": verifySchema},
 		{"name": "extensions", "description": "列出已注册的扩展与功能。", "inputSchema": extSchema},
 		{"name": "protocols", "description": "列出支持的协议及其实现状态。", "inputSchema": extSchema},
+		{"name": "rpc", "description": "启动/查看/停止 aria2 JSON-RPC 兼容端点（供 AriaNg/aria2 脚本等客户端连接）。action=start 时默认监听 127.0.0.1:6800，可传 listen/secret；非回环监听必须提供 secret。status 查看运行中的端点；stop 停止（listen 省略或 all 停止全部）。", "inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"action": map[string]any{"type": "string", "enum": []string{"start", "status", "stop"}, "description": "动作（默认 status）"},
+				"listen": map[string]any{"type": "string", "description": "监听地址（默认 127.0.0.1:6800；支持 :0 让系统选端口）"},
+				"secret": map[string]any{"type": "string", "description": "aria2 --rpc-secret 风格的令牌（非回环监听必须提供；不会回显）"},
+			},
+			"additionalProperties": true,
+		}},
 		{"name": "config", "description": "运行时开关/默认值：get 查看；set/toggle/unset/reset 修改（持久化到 stateDir/settings.json，立即生效）；支持 allowPrivateNetwork/allowHTML/maxConcurrent/globalRate/hostLimit/connections/minSegmentSize/httpMode/muxMode/proxy/autoProxy/resolver/jsRuntime/githubMirrorAuto/verifyResume/fsync/autoExtract/autoClassify/autoSeed/btUpload/ftpsInsecure/autoMirror/githubMirror/category。", "inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -837,17 +881,25 @@ func cmdMCP(args []string) int {
 	for _, msg := range loadExtensions([]string(extensions)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
+	var rpcHubPtr atomic.Pointer[rpcHub]
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(mirrorPrefixes), OverseasHosts: []string(overseasHosts),
 		AllowPrivateNetwork: *allowPrivate,
 	}, func(ev engine.Event) {
 		// MCP 当前不发送主动事件通知（客户端用 status/wait 查询）；避免向 stdout 写非 JSON-RPC 行。
+		// 但进程内启动的 aria2 RPC 端点需要引擎事件来维护实时速度。
+		if h := rpcHubPtr.Load(); h != nil {
+			h.handleEvent(ev)
+		}
 	})
 	if *resume {
 		eng.ResumeAll()
 	}
-	srv := newMCPServer(eng, mcpServerConfig{allowedRoots: roots, defaultDir: *defaultDir, allowHTML: *allowHTML})
+	hub := newRPCHub(eng, *stateDir)
+	rpcHubPtr.Store(hub)
+	defer hub.stopAll()
+	srv := newMCPServer(eng, mcpServerConfig{allowedRoots: roots, defaultDir: *defaultDir, allowHTML: *allowHTML, hub: hub})
 
 	var outMu sync.Mutex
 	encoder := json.NewEncoder(os.Stdout)

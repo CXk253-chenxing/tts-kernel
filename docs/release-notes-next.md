@@ -14,7 +14,8 @@
 - BT 增强：自定义 tracker、tracker 订阅、`autoSeed`/`seedOnly`、`btstats`。
 - FTP 目录树 + FTPES；GitHub 镜像；DASH A/V muxer：Rust `dsh-dl-rs mux` 流式优先（只存 sample 元数据，逐 sample 读写，降低峰值内存），回退纯 Go `mp4ff`/ffmpeg。
 - HLS 分片流式下载 / 流式 AES-128 解密：分片边下载边写盘；AES-128 由 Rust `dsh-dl-rs decrypt` 分块流式解密（Go 流式兜底），不再把单段最多 64MiB 读入内存。
-- **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0；`initialize`/`tools/list`/`tools/call`；工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols`，兼容 `chunk_download*` 别名）。
+- **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0；`initialize`/`tools/list`/`tools/call`；工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols/config/rpc`，兼容 `chunk_download*` 别名）。
+- **aria2 RPC 运行时启停**：MCP `rpc` 工具（别名 `aria2`/`chunk_download_rpc`）与 NDJSON `rpc-start`/`rpc-status`/`rpc-stop` 可按需启停 aria2 JSON-RPC 兼容端点（默认 `127.0.0.1:6800`，支持 `:0`）；非回环监听必须提供 `secret`（fail-closed），回执只回 `secretSet`；端点共享当前进程引擎与任务。独立 `tts-kernel rpc` 子命令保留。
 - NDJSON `version` op（版本/协议 API 握手）。
 
 ## 新增 / 性能

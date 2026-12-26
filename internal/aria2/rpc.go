@@ -1038,7 +1038,17 @@ func (s *Server) methodList() []string {
 
 // ListenAndServe 启动 HTTP JSON-RPC 服务（阻塞直到 ctx 取消或 Shutdown）。
 func (s *Server) ListenAndServe(ctx context.Context) error {
-	httpSrv := &http.Server{Addr: s.cfg.Listen, Handler: s.Handler()}
+	ln, err := net.Listen("tcp", s.cfg.Listen)
+	if err != nil {
+		return err
+	}
+	return s.Serve(ctx, ln)
+}
+
+// Serve 在已绑定的监听器上提供 HTTP JSON-RPC 服务（阻塞直到 ctx 取消或 Shutdown）。
+// 调用方可以先 net.Listen 再调用 Serve，这样端口占用/权限错误会同步返回，适合 MCP/插件在运行时启停 RPC。
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	httpSrv := &http.Server{Handler: s.Handler()}
 	s.SetShutdown(func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -1046,7 +1056,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	})
 	errCh := make(chan error, 1)
 	go func() {
-		err := httpSrv.ListenAndServe()
+		err := httpSrv.Serve(ln)
 		if err == http.ErrServerClosed {
 			err = nil
 		}

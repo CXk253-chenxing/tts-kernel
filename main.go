@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -556,6 +557,9 @@ type rpcRequest struct {
 	Extension *engine.Extension `json:"extension,omitempty"`
 	Feature   *engine.Feature   `json:"feature,omitempty"`
 	Name      string            `json:"name,omitempty"`
+	// rpc-start：aria2 JSON-RPC 端点的监听地址与令牌（令牌不回显）。
+	Listen string `json:"listen,omitempty"`
+	Secret string `json:"secret,omitempty"`
 
 	// 禁止把二进制内容塞进 NDJSON（下载好的文件内容、BT 种子二进制、原始哈希字节等）。
 	// 这类数据应通过文件路径 / 共享内存 / 文件描述符传递，而不是 JSON/base64。
@@ -627,11 +631,20 @@ func cmdServe(args []string) int {
 		}
 	}
 
+	var rpcHubPtr atomic.Pointer[rpcHub]
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(servePrefixes), OverseasHosts: []string(serveOverseas),
 		AllowPrivateNetwork: *serveAllowPrivate,
-	}, func(ev engine.Event) { write(ev) })
+	}, func(ev engine.Event) {
+		if h := rpcHubPtr.Load(); h != nil {
+			h.handleEvent(ev)
+		}
+		write(ev)
+	})
+	hub := newRPCHub(eng, *stateDir)
+	rpcHubPtr.Store(hub)
+	defer hub.stopAll()
 
 	if *resume {
 		eng.ResumeAll()
@@ -855,6 +868,20 @@ func cmdServe(args []string) int {
 				}
 			}
 			reply(map[string]any{"ev": "btstats", "stats": stats})
+		case "rpc-start":
+			if info, err := hub.start(req.Listen, req.Secret); err != nil {
+				reply(map[string]any{"ev": "error", "message": err.Error()})
+			} else {
+				reply(map[string]any{"ev": "rpc", "ok": true, "action": "start", "server": info, "servers": hub.status()})
+			}
+		case "rpc-status":
+			reply(map[string]any{"ev": "rpc", "ok": true, "action": "status", "servers": hub.status()})
+		case "rpc-stop":
+			if err := hub.stop(req.Listen); err != nil {
+				reply(map[string]any{"ev": "error", "message": err.Error()})
+			} else {
+				reply(map[string]any{"ev": "rpc", "ok": true, "action": "stop", "servers": hub.status()})
+			}
 		case "extensions":
 			reply(map[string]any{"ev": "extensions", "extensions": engine.ListExtensions(), "features": engine.ListFeatures()})
 		case "register":
@@ -896,7 +923,7 @@ func cmdServe(args []string) int {
 }
 
 // NDJSON 是控制面协议：只接受这些顶层字段；不承载二进制负载（下载文件内容 / 种子二进制 / 原始哈希字节）。
-var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true, "rid": true, "extension": true, "feature": true, "name": true}
+var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true, "rid": true, "extension": true, "feature": true, "name": true, "listen": true, "secret": true}
 
 var serveBinaryFields = map[string]bool{
 	"data": true, "content": true, "bytes": true, "torrent": true, "torrentBase64": true, "sha256Bytes": true,

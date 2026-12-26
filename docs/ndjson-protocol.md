@@ -1,6 +1,6 @@
 # NDJSON over stdio 协议（插件用）
 
-> `tts-kernel serve` 的 stdin/stdout 协议。**插件始终走这条协议**；它不开启任何 HTTP 服务（包括 aria2 JSON-RPC）。
+> `tts-kernel serve` 的 stdin/stdout 协议。**插件始终走这条协议**；默认不开启任何 HTTP 服务，但可通过 `rpc-start`/`rpc-stop` 按需启停 aria2 JSON-RPC 兼容端点（`listen`/`secret` 字段，非回环监听必须带 secret）。
 
 ## 传输约定
 
@@ -37,7 +37,10 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors","relDir"}],"sharePage":false}`（只解析不下载；`relDir` 给出建议子目录；`sharePage=true` 表示这是网盘/视频分享页、当前没有解析出直链） |
 | `version` | 无 | `{"ev":"version","version":"0.6.0","api":2,"protocol":"ndjson","minPlugin":"0.6.0"}`（插件启动时握手检查版本/协议兼容性） |
 | `btstats` | 可选 `id`、`detail`（true 附 peer/分片明细） | `{"ev":"btstats","stats":[BTTaskInfo…]}`（不给 id 返回全部 BT 任务摘要） |
-| `shutdown` | — | `{"ev":"ok","op":"shutdown"}` 后退出 |
+| `rpc-start` | 可选 `listen`（默认 `127.0.0.1:6800`，支持 `:0`）、`secret`（非回环监听必须） | `{"ev":"rpc","ok":true,"action":"start","server":{…},"servers":[…]}`；只回 `secretSet`，不回显 secret |
+| `rpc-status` | — | `{"ev":"rpc","ok":true,"action":"status","servers":[…]}` |
+| `rpc-stop` | 可选 `listen`（省略或 `all` 停止全部） | `{"ev":"rpc","ok":true,"action":"stop","servers":[…]}` |
+| `shutdown` | — | `{"ev":"ok","op":"shutdown"}` 后退出（同时停止进程内的 RPC 端点） |
 
 所有回执在请求带 `rid` 时都会带 `rid`。`add` 的时间预算：总 100s、每个 URL 最多 90s；预算耗尽后剩余 URL 不再尝试并计入 `failed`/`errors`。
 `add` 里即使某个 URL 展开到一半出错，已创建的子任务 id 也会保留在 `ids` 里。
@@ -54,7 +57,7 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | GitHub 镜像 | `githubMirror`、`githubMirrorAuto` | 为 github.com 下载链接生成镜像前缀候选并入 `mirrors` |
 | BT 管理 | `trackers[]`、`trackerSubscriptions[]`、`autoSeed`、`seedOnly`、`seedName` | 自定义/订阅 tracker（文本/JSON/bencode）；`autoSeed=true` 下载完成后转后台做种，任务本身正常 completed，`task.seeding`/`task.seedingDone` 反映做种状态 |
 | 后处理 | `autoExtract`、`extractDir`、`extractDelete`、`category`、`autoClassify`、`postScript`、`webhooks[]` | 解压 zip/7z/rar/tar*（防 Zip Slip/符号链接/超限）；分类目录；脚本（文件路径作 argv[1] + `TTS_*` 环境变量，不经 shell）；完成后 POST JSON |
-| DASH 合并 | `muxMode`（`auto`/`purego`/`ffmpeg`/`none`） | `auto` 默认用内置纯 Go MP4 muxer（mp4ff），失败才回退外部 ffmpeg；`none` 保留分离轨 |
+| DASH 合并 | `muxMode`（`auto`/`purego`/`ffmpeg`/`none`） | `auto` 优先 Rust 流式 muxer（`dsh-dl-rs mux`），失败回退纯 Go（mp4ff），再回退外部 ffmpeg；`none` 保留分离轨 |
 
 任务新增字段：`files[]`、`extractedDir`、`postStatus`、`seeding`、`seedingDone`。BT 统计结构 `BTTaskInfo` 含 `trackers`、`peerCount`、`connectedPeers`、`uploadingPeers`、`downloadingPeers`、`pieceCount`、`completedPieces`、`partialPieces`、`pieceStates`、`downloaded`、`uploaded`、`ratio`、`seeding`，`detail=true` 时附 `piecesDetail[]`、`peersDetail[]`。
 

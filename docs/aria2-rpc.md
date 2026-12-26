@@ -1,8 +1,13 @@
 # aria2 JSON-RPC 兼容层（`tts-kernel rpc`）
 
 > 为了兼容 aria2 客户端生态（AriaNg、aria2 脚本等），内核原生提供 aria2 JSON-RPC 兼容层。
-> **与 NDJSON over stdio 完全分离**：只在 `tts-kernel rpc` 子命令启动；`tts-kernel serve` 不会启用它（插件始终走 NDJSON）。
-> 按需求，本层不做额外的安全加固（不校验来源、允许 CORS `*`）；如需限制，用 `--listen 127.0.0.1:6800`（默认）或 `--secret`。
+> 可按需从三种入口启动（都使用同一套 `aria2.Server` 与同一引擎）：
+> - `tts-kernel rpc`：独立进程（适合长期给 AriaNg 等客户端连接）；
+> - `tts-kernel serve`：NDJSON op `rpc-start` / `rpc-status` / `rpc-stop`（插件用 `chunk_download_rpc` 工具）；
+> - `tts-kernel mcp`：MCP 工具 `rpc`（`chunk_download_rpc` / `aria2` 别名）。
+>
+> 默认只监听 `127.0.0.1:6800`；MCP/NDJSON 入口对非回环监听强制要求 `secret`（fail-closed）。
+> 安全加固：只允许回环 `Origin`、非回环 `Host` 且无 secret 时拒绝、JSONP 回调名校验、CORS 不再 `*`。
 
 ## 启动
 
@@ -13,6 +18,28 @@ tts-kernel rpc --listen 127.0.0.1:6800 --secret <可选> --state ~/.dsh/tts-kern
 - 端点：`POST http://127.0.0.1:6800/jsonrpc`（JSON-RPC 2.0，支持批量数组；也支持 GET 查询参数与 `jsoncallback` JSONP）
 - 鉴权：`--secret` 对应 aria2 的 `--rpc-secret`，每个请求第一个参数为 `token:<secret>`；不设则不校验
 - 与 `serve` 互不干扰：两者是不同的子命令/进程；不要用同一个 `--state` 目录同时跑两个进程（状态文件会互相覆盖）
+
+### 从 NDJSON serve 启动（插件）
+
+```json
+{"op":"rpc-start","rid":"r1","listen":"127.0.0.1:6800","secret":"<可选>"}
+{"op":"rpc-status","rid":"r2"}
+{"op":"rpc-stop","rid":"r3","listen":"127.0.0.1:6800"}
+```
+
+回执为 `{"ev":"rpc","ok":true,"action":"start|status|stop","server"?:{...},"servers":[...]}`；
+`listen` 支持 `127.0.0.1:0` 让系统选端口；回执只含 `secretSet`，不回显 secret。
+`rpc-stop` 省略 `listen`（或传 `all`）停止全部端点。
+
+### 从 MCP 启动
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rpc","arguments":{"action":"start","listen":"127.0.0.1:6800","secret":"<可选>"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"rpc","arguments":{"action":"status"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rpc","arguments":{"action":"stop","listen":"127.0.0.1:6800"}}}
+```
+
+插件侧对应工具：`chunk_download_rpc {action:"start"|"status"|"stop", listen?, secret?}`。
 
 ## 协议支持
 

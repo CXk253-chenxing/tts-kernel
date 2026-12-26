@@ -51,8 +51,9 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `extensions` | 列出已注册扩展与功能 |
 | `protocols` | 列出支持的协议及实现状态 |
 | `config`（`settings` / `chunk_download_config`） | 运行时开关/默认值：`action` 为 `get`/`set`/`unset`/`toggle`/`reset`，`key` 为开关名，`value` 为 `set` 的值；持久化到 `stateDir/settings.json` |
+| `rpc`（`chunk_download_rpc` / `aria2`） | 按需启动/查看/停止 aria2 JSON-RPC 兼容端点：`action` 为 `start`/`status`/`stop`（默认 `status`），`listen` 默认 `127.0.0.1:6800`，`secret` 为 aria2 `--rpc-secret` 风格令牌；**非回环监听必须提供 `secret`**（fail-closed），回执不回显 secret。端点与 MCP 共用同一个引擎与任务 |
 
-工具名既支持短名（`download` 等），也支持与插件一致的 `chunk_download*` 别名，以及 `list`（等价 `status`）、`settings`（等价 `config`）。
+工具名既支持短名（`download` 等），也支持与插件一致的 `chunk_download*` 别名，以及 `list`（等价 `status`）、`settings`（等价 `config`）、`aria2`（等价 `rpc`）。
 
 ## 运行时开关（`config`）
 
@@ -120,8 +121,18 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"control","arguments":{"action":"pause","id":"dl_xxx"}}}
 ```
 
+按需启动 aria2 JSON-RPC（AriaNg 等客户端可连接；默认只监听回环，非回环监听必须带 secret）：
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"rpc","arguments":{"action":"start","listen":"127.0.0.1:6800","secret":"<your-secret>"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"rpc","arguments":{"action":"status"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rpc","arguments":{"action":"stop","listen":"127.0.0.1:6800"}}}
+```
+
+`start` 回执返回 `server`（`listen`/`url`/`secretSet`/`started`）与 `servers` 列表；`listen` 支持 `127.0.0.1:0` 让系统选端口。
+
 ## 与插件的关系
 
 - 插件：`tts-kernel serve` + NDJSON（`add/list/pause/...`），行为不变。
 - MCP：`tts-kernel mcp` + JSON-RPC 2.0，独立进程/独立 `--state` 建议。
-- 两者共用同一个 Go 内核引擎与状态文件格式；MCP 不启用 aria2 RPC，也不改变 NDJSON 的字段/回执语义。
+- 两者共用同一个 Go 内核引擎与状态文件格式；MCP 默认不启动 aria2 RPC，但可通过 `rpc` 工具按需启停（`tts-kernel rpc` 独立进程方式仍可用）；NDJSON 的字段/回执语义不变。

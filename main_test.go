@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,5 +213,124 @@ func TestAllowDirFailClosed(t *testing.T) {
 	}
 	if _, err := resolveAllowedDirs([]string{"relative-ok"}); err != nil {
 		t.Fatalf("相对路径应转成绝对路径：%v", err)
+	}
+}
+
+// TestServeRPCStartStatusStop：NDJSON serve 也能按需启停 aria2 JSON-RPC 兼容端点。
+func TestServeRPCStartStatusStop(t *testing.T) {
+	dir := t.TempDir()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = inR, outW
+	defer func() { os.Stdin, os.Stdout = oldIn, oldOut }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cmdServe([]string{"--state", filepath.Join(dir, "state")})
+		_ = inR.Close()
+		_ = outW.Close()
+	}()
+
+	replies := make(chan map[string]any, 32)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			var m map[string]any
+			if json.Unmarshal(sc.Bytes(), &m) == nil {
+				replies <- m
+			}
+		}
+	}()
+	waitReply := func(rid string) map[string]any {
+		t.Helper()
+		deadline := time.After(10 * time.Second)
+		for {
+			select {
+			case m := <-replies:
+				if m["rid"] != rid {
+					continue
+				}
+				if m["ev"] == "error" {
+					t.Fatalf("%s 返回错误: %v", rid, m["message"])
+				}
+				if m["ev"] == "rpc" {
+					return m
+				}
+			case <-deadline:
+				t.Fatalf("等待 %s 回执超时", rid)
+			}
+		}
+	}
+
+	if _, err := fmt.Fprintln(inW, `{"op":"rpc-start","rid":"r1","listen":"127.0.0.1:0","secret":"s3cret"}`); err != nil {
+		t.Fatal(err)
+	}
+	started := waitReply("r1")
+	server, _ := started["server"].(map[string]any)
+	url, _ := server["url"].(string)
+	listen, _ := server["listen"].(string)
+	if url == "" || listen == "" {
+		t.Fatalf("rpc-start 回执缺少端点: %v", started)
+	}
+	if _, leaked := server["secret"]; leaked {
+		t.Fatalf("rpc-start 回执不应包含 secret 明文: %v", server)
+	}
+
+	// 通过 aria2 JSON-RPC 调用 getVersion（带 token）。
+	body := `{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["token:s3cret"]}`
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST rpc: %v", err)
+	}
+	var rpcResp map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
+		t.Fatalf("decode rpc: %v", err)
+	}
+	_ = resp.Body.Close()
+	if rpcResp["error"] != nil {
+		t.Fatalf("aria2.getVersion 失败: %v", rpcResp["error"])
+	}
+	ver, _ := rpcResp["result"].(map[string]any)
+	if ver["version"] == "" || ver["version"] == nil {
+		t.Fatalf("getVersion 缺少 version: %v", rpcResp)
+	}
+
+	if _, err := fmt.Fprintln(inW, `{"op":"rpc-status","rid":"r2"}`); err != nil {
+		t.Fatal(err)
+	}
+	status := waitReply("r2")
+	if servers, _ := status["servers"].([]any); len(servers) != 1 {
+		t.Fatalf("rpc-status 应有 1 个端点: %v", status)
+	}
+
+	if _, err := fmt.Fprintf(inW, `{"op":"rpc-stop","rid":"r3","listen":%q}`+"\n", listen); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitReply("r3")
+	if servers, _ := stopped["servers"].([]any); len(servers) != 0 {
+		t.Fatalf("rpc-stop 后应无端点: %v", stopped)
+	}
+	// 停止后端口应拒绝连接
+	if _, err := http.Post(url, "application/json", strings.NewReader(body)); err == nil {
+		t.Fatal("rpc-stop 后仍可连接")
+	}
+
+	if _, err := fmt.Fprintln(inW, `{"op":"shutdown","rid":"r4"}`); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve 未退出")
 	}
 }

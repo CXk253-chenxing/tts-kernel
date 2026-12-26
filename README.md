@@ -12,8 +12,11 @@
 ## v0.6.0 变更
 
 - **MCP stdio 服务（2026-12-26）**：`tts-kernel mcp` 提供 MCP（JSON-RPC 2.0 over stdio），`initialize` / `tools/list` / `tools/call`；
-  工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols/config`（兼容 `chunk_download*` 别名）；
+  工具 `download/status/wait/control/probe/resolve/bt/verify/extensions/protocols/config/rpc`（兼容 `chunk_download*` 别名）；
   与插件使用的 NDJSON `serve` 完全独立，插件访问不变。详见 `docs/mcp.md`。
+- **aria2 RPC 可按需启停（2026-12-27）**：MCP 工具 `rpc`（别名 `aria2`/`chunk_download_rpc`）与 NDJSON `rpc-start`/`rpc-status`/`rpc-stop` op
+  可在运行中启动/停止 aria2 JSON-RPC 兼容端点（默认 `127.0.0.1:6800`，`listen` 支持 `:0` 让系统选端口）；非回环监听强制要求 `secret`，
+  回执只回 `secretSet` 不回显 secret；端点共享当前进程的引擎与任务。独立 `tts-kernel rpc` 子命令仍可用。
 - **Resolver 解析接口（2026-12-24）**：`resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）+ `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`，
   JS 解析脚本默认由内置 **goja** 沙箱执行（不需要外部 Node.js；严格沙箱：仅 `console` 与极简 `process.argv`/`process.env.TTS_RESOLVER_URL`，无 require/fs/网络/定时器，带超时与输出上限）；
   `jsRuntime`（`auto`/`goja`/`node`）与 `nodePath` 可选，脚本需要 Node API 时回退外部 node，没有 node 时返回 `NEED_NODE:` 提示；
@@ -60,7 +63,8 @@
   任务新增字段 `extractedDir`/`postStatus`/`seeding`/`seedingDone`。
 - **aria2 JSON-RPC 兼容层（新增 `tts-kernel rpc` 子命令）**：原生 HTTP `/jsonrpc`（默认 `127.0.0.1:6800`），实现 aria2 常用方法
   （`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等），
-  兼容 AriaNg 等客户端；**独立进程/独立命令**，`serve`（NDJSON over stdio）绝不启用它，两种协议互不干扰。
+  兼容 AriaNg 等客户端；独立 `tts-kernel rpc` 子命令/进程方式保留，另可通过 MCP `rpc` 工具与 NDJSON `rpc-start`/`rpc-stop` 在运行中启停；
+  NDJSON 默认不启动它，两种协议互不干扰。
 - **NDJSON 协议防呆**：`serve` 拒绝内联二进制负载（`data`/`content`/`bytes`/`torrent`/`torrentBase64`/`sha256Bytes`）；
   本地 `.torrent` / `.meta4` 直接用文件路径（绝对路径或 `file://` URL）传入，不把二进制塞进 JSON；协议细节见 `docs/ndjson-protocol.md`。
 - 引擎新增：`RemoveResult` / `PurgeResults` / `SetMaxConcurrent` / `SetTaskRate` / `GlobalRate`（供 RPC 层使用，NDJSON 协议不变）。

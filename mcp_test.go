@@ -204,3 +204,87 @@ func TestMCPProbeResolveAndVerify(t *testing.T) {
 		t.Fatalf("verify 失败: %+v %+v", vRes, rpcErr)
 	}
 }
+
+// TestMCPRPCTool：MCP 工具也能按需启动/查看/停止 aria2 JSON-RPC 兼容端点。
+func TestMCPRPCTool(t *testing.T) {
+	eng := engine.NewWithConfig(t.TempDir(), engine.Config{}, nil)
+	hub := newRPCHub(eng, t.TempDir())
+	defer hub.stopAll()
+	srv := newMCPServer(eng, mcpServerConfig{hub: hub})
+	call := func(args string) mcpToolResult {
+		t.Helper()
+		params, _ := json.Marshal(map[string]any{"name": "rpc", "arguments": json.RawMessage(args)})
+		res, rpcErr := srv.handleRequest(mcpRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call", Params: params})
+		if rpcErr != nil {
+			t.Fatalf("tools/call rpc error: %+v", rpcErr)
+		}
+		return res.(mcpToolResult)
+	}
+
+	r := call(`{"action":"status"}`)
+	if r.IsError {
+		t.Fatalf("rpc status 失败: %+v", r)
+	}
+	if servers, _ := r.StructuredContent.(map[string]any)["servers"].([]map[string]any); len(servers) != 0 {
+		t.Fatalf("初始应无端点: %v", servers)
+	}
+
+	// 非回环监听没有 secret 必须拒绝（fail-closed）
+	r = call(`{"action":"start","listen":"0.0.0.0:0"}`)
+	if !r.IsError {
+		t.Fatalf("非回环无 secret 应被拒绝: %+v", r)
+	}
+
+	r = call(`{"action":"start","listen":"127.0.0.1:0","secret":"s3cret"}`)
+	if r.IsError {
+		t.Fatalf("rpc start 失败: %+v", r)
+	}
+	sc := r.StructuredContent.(map[string]any)
+	server := sc["server"].(map[string]any)
+	url, _ := server["url"].(string)
+	listen, _ := server["listen"].(string)
+	if url == "" || listen == "" {
+		t.Fatalf("rpc start 缺少端点: %v", sc)
+	}
+	if _, leaked := server["secret"]; leaked {
+		t.Fatalf("回执不应包含 secret: %v", server)
+	}
+
+	post := func(params string) map[string]any {
+		t.Helper()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":%s}`, params)
+		resp, err := http.Post(url, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST rpc: %v", err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode rpc: %v", err)
+		}
+		return out
+	}
+	if out := post(`["token:s3cret"]`); out["error"] != nil {
+		t.Fatalf("带 token 的 aria2.getVersion 失败: %v", out["error"])
+	}
+	if out := post(`[]`); out["error"] == nil {
+		t.Fatalf("无 token 应被拒绝: %v", out)
+	}
+
+	r = call(`{"action":"status"}`)
+	if servers, _ := r.StructuredContent.(map[string]any)["servers"].([]map[string]any); len(servers) != 1 {
+		t.Fatalf("status 应有 1 个端点: %v", r.StructuredContent)
+	}
+
+	stopArgs, _ := json.Marshal(map[string]any{"action": "stop", "listen": listen})
+	r = call(string(stopArgs))
+	if r.IsError {
+		t.Fatalf("rpc stop 失败: %+v", r)
+	}
+	if servers, _ := r.StructuredContent.(map[string]any)["servers"].([]map[string]any); len(servers) != 0 {
+		t.Fatalf("stop 后应无端点: %v", r.StructuredContent)
+	}
+	if _, err := http.Post(url, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion","params":["token:s3cret"]}`)); err == nil {
+		t.Fatal("stop 后仍可连接")
+	}
+}
