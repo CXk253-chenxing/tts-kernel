@@ -28,7 +28,7 @@ const (
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `tts-kernel —— DSH 下载内核（M0）
+	fmt.Fprintln(os.Stderr, `tts-kernel —— DSH 下载内核
 用法：
   tts-kernel fetch <url> [选项]     下载一个直链
   tts-kernel serve [选项]            NDJSON 服务模式（stdin 命令 / stdout 事件；插件使用；可按需 rpc-start 启动 aria2 RPC）
@@ -74,7 +74,7 @@ func usage() {
   --tracker-sub <url>  tracker 订阅地址（文本 / JSON / bencode，可重复）
   --auto-seed          下载完成后转后台自动做种（任务本身正常完成，不阻塞）
   --resolver <模式>    auto(默认) | ytdlp | js | command | none
-  --resolver-script <文件>  JS 解析脚本（node 执行，stdout 输出 JSON）
+  --resolver-script <文件>  JS 解析脚本（默认 goja 沙箱；jsRuntime=node 时用 node 执行；stdout 输出 JSON）
   --resolver-command <cmd>  自定义解析命令（可执行文件，URL 作为最后参数）
   --playlist / --netdisk    强制按播放列表 / 网盘链接解析
   --recursive          递归展开网页链接 / FTP 目录树
@@ -82,7 +82,7 @@ func usage() {
   --include / --exclude 文件通配过滤（可重复）
   --ftps-insecure      FTPS/FTPES 跳过证书校验（自签证书）
   --github-mirror <前缀> GitHub 下载镜像前缀（可重复）；--github-mirror-auto 自动加公共镜像
-  --mux-mode <模式>    DASH 音视频合并：auto(默认，Rust 流式优先→纯 Go→ffmpeg) | purego | ffmpeg | none
+  --mux-mode <模式>    DASH 音视频合并：auto(默认，按输入大小选纯 Go/Rust 流式，失败回退，最后 ffmpeg) | purego | ffmpeg | none
   --extension <文件>   加载扩展清单（JSON，可重复；生态扩展注册通道）
   --auto-extract       下载完成后自动解压（zip/7z/rar/tar*）；--extract-dir 指定子目录；--extract-delete 删原包
   --category <目录>    下载到分类子目录；--auto-classify 按扩展名自动分类（Images/Videos/...）
@@ -168,7 +168,7 @@ func cmdFetch(args []string) int {
 	fs.Var(&overseasFlag, "overseas-host", "host suffix routed via proxy when --auto-proxy (repeatable)")
 	resolver := fs.String("resolver", "", "resolver mode: auto|ytdlp|js|command|none")
 	resolverPath := fs.String("resolver-path", "", "yt-dlp binary path")
-	resolverScript := fs.String("resolver-script", "", "JS resolver script path (node)")
+	resolverScript := fs.String("resolver-script", "", "JS resolver script path (goja sandbox by default; node when jsRuntime=node)")
 	resolverCommand := fs.String("resolver-command", "", "custom resolver executable")
 	playlist := fs.Bool("playlist", false, "treat as playlist")
 	netdisk := fs.Bool("netdisk", false, "treat as netdisk share link")
@@ -196,7 +196,7 @@ func cmdFetch(args []string) int {
 	fs.Var(&webhookFlag, "webhook", "webhook URL on completion (repeatable)")
 	githubMirror := fs.String("github-mirror", "", "GitHub download mirror prefix")
 	githubMirrorAuto := fs.Bool("github-mirror-auto", false, "add built-in GitHub mirrors")
-	muxMode := fs.String("mux-mode", "", "DASH mux: auto(Rust streaming -> pure Go -> ffmpeg)|purego|ffmpeg|none")
+	muxMode := fs.String("mux-mode", "", "DASH mux: auto(by input size: pure Go or Rust streaming, fallback, then ffmpeg)|purego|ffmpeg|none")
 	extensionFlag := mirrorFlag{}
 	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
 	fetchAllowDirs := mirrorFlag{}
@@ -438,7 +438,7 @@ func cmdResolve(args []string) int {
 	fs := flag.NewFlagSet("resolve", flag.ContinueOnError)
 	resolver := fs.String("resolver", "", "resolver mode: auto|ytdlp|js|command|none")
 	resolverPath := fs.String("resolver-path", "", "yt-dlp binary path")
-	resolverScript := fs.String("resolver-script", "", "JS resolver script path (node)")
+	resolverScript := fs.String("resolver-script", "", "JS resolver script path (goja sandbox by default; node when jsRuntime=node)")
 	resolverCommand := fs.String("resolver-command", "", "custom resolver executable")
 	playlist := fs.Bool("playlist", false, "treat as playlist")
 	netdisk := fs.Bool("netdisk", false, "treat as netdisk link")
