@@ -80,6 +80,11 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 - 全协议 e2e 用构建出的二进制分别走 NDJSON 与 aria2 RPC；BT seeder 使用临时端口并等待分片落盘后再关闭。
 - 测试结果随环境变化；发布前以当前仓库输出为准。
 
+## 附件
+
+- `tts-kernel-linux-{arm64,amd64,386}`、`tts-kernel-darwin-{arm64,amd64}`、`tts-kernel-windows-{amd64,386}.exe`、`tts-kernel-android-arm64`
+- `SHA256SUMS` — 所有内核资产的 SHA-256
+
 ## 许可
 
 **MIT**（见 `LICENSE`）。第三方库保持各自许可：`goed2k`（MIT）、`jlaffaye/ftp`（BSD）、`pkg/sftp`（BSD）、`anacrolix/torrent`（MPL-2.0，库依赖）、`golang.org/x/*`（BSD）。
