@@ -677,33 +677,37 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 			return err
 		}
 		var mergeErr error
-		// auto 优先用 Rust 流式 muxer（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析）；
-		// 找不到 dsh-dl-rs 或遇到不支持的编码时回退纯 Go，再回退 ffmpeg。
-		if mode == "auto" {
+		// auto 按输入大小自动选择（实测 aarch64，见 muxAutoOrder）：
+		//   小文件（< muxRustMinBytes）纯 Go 更快（省掉 spawn 进程 + 管道开销，0.5MB 输入约快 2×）；
+		//   大文件走 Rust 流式 muxer（只保存 sample 元数据，峰值内存恒定 ~3MB；纯 Go 会随输入线性增长，
+		//   42MB 输入实测多占约 70MB）。
+		// 选定路径失败后依次回退另一条内置路径，再回退外部 ffmpeg。
+		for _, step := range muxAutoOrder(mode, vBytes, aBytes) {
 			_ = os.Remove(introTmp)
-			if err := MuxDASHRust(ctx, vPath, aPath, introTmp); err == nil {
+			var err error
+			if step == "rust" {
+				err = MuxDASHRust(ctx, vPath, aPath, introTmp)
+			} else {
+				err = MuxDASHPureGo(ctx, vPath, aPath, introTmp)
+			}
+			if err == nil {
 				if rerr := os.Rename(introTmp, intro); rerr == nil {
 					return finishMuxedDASH(ts, opts, intro, baseNoExt)
-				} else {
+				} else if step == "rust" {
 					mergeErr = fmt.Errorf("rust mux 重命名失败: %w", rerr)
+				} else {
+					mergeErr = rerr
 				}
-			} else {
-				mergeErr = err
-			}
-			_ = os.Remove(introTmp)
-		}
-		if mode == "auto" || mode == "purego" {
-			_ = os.Remove(introTmp)
-			if err := MuxDASHPureGo(ctx, vPath, aPath, introTmp); err == nil {
-				if err := os.Rename(introTmp, intro); err == nil {
-					return finishMuxedDASH(ts, opts, intro, baseNoExt)
-				}
-			} else {
-				mergeErr = err
 				_ = os.Remove(introTmp)
 				if mode == "purego" {
-					return fmt.Errorf("内置纯 Go 合并失败: %w", err)
+					return fmt.Errorf("内置纯 Go 合并失败: %w", mergeErr)
 				}
+				continue
+			}
+			mergeErr = err
+			_ = os.Remove(introTmp)
+			if mode == "purego" {
+				return fmt.Errorf("内置纯 Go 合并失败: %w", err)
 			}
 		}
 		if mode == "auto" || mode == "ffmpeg" {
@@ -978,4 +982,27 @@ func (e *Engine) fetchSmall(ctx context.Context, rawURL string, opts Options, cl
 		}
 	}
 	return nil, lastErr
+}
+
+// muxRustMinBytes 是 auto 模式下「小文件用纯 Go、大文件用 Rust 流式 mux」的切换阈值。
+// 实测（aarch64）：0.5MB 输入纯 Go 0.009s vs Rust 0.018s；3MB 0.020s vs 0.026s；
+// 12MB 0.058s vs 0.063s（持平）；42MB 时间持平但纯 Go 峰值多占约 70MB，Rust 恒定 ~3MB。
+const muxRustMinBytes = 8 << 20
+
+// muxAutoOrder 返回应依次尝试的内置合并路径（不含外部 ffmpeg）。
+//   - auto：小文件（< muxRustMinBytes）纯 Go 优先，大文件 Rust 优先；选定路径失败回退另一条。
+//   - purego：只用纯 Go。
+//   - 其它模式（ffmpeg / none / 未知）：不尝试内置合并，返回 nil。
+func muxAutoOrder(mode string, vBytes, aBytes int64) []string {
+	switch mode {
+	case "purego":
+		return []string{"purego"}
+	case "auto":
+		if vBytes+aBytes >= muxRustMinBytes {
+			return []string{"rust", "purego"}
+		}
+		return []string{"purego", "rust"}
+	default:
+		return nil
+	}
 }

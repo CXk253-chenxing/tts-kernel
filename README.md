@@ -47,11 +47,13 @@
 - **运行时开关（CLI / MCP）**：`tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]`；MCP `config` 工具（别名 `settings` / `chunk_download_config`）支持 `allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`；持久化到 `stateDir/settings.json`，新建任务自动采用，并发/限速/hostLimit 立即生效。
 - **DASH 双轨并行下载 + 内置纯 Go/Rust 流式合并**：分片流式写盘、并发上限 16；视频/音频两轨并行下载（连接按 3:1 拆分）；
   `muxMode`（`auto`/`purego`/`ffmpeg`/`none`），把分离 fMP4 视频/音频轨重组为单文件；
-  `auto` 优先用随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，逐 sample 读写，峰值内存远低于整文件解析），
-  找不到/不支持的编码再回退纯 Go `mp4ff`、最后回退外部 ffmpeg；`purego` 只用纯 Go；不再强制依赖外部 ffmpeg。
+  `auto` **按输入大小自动选择**：< 8MiB 优先纯 Go `mp4ff`（省掉 spawn 进程开销，实测 0.5MB 输入快约 2×），
+  ≥ 8MiB 优先随包 Rust 工具 `dsh-dl-rs mux`（只保存 sample 元数据，峰值内存恒定约 3MB；纯 Go 在 42MB 输入实测多占约 70MB），
+  选定路径失败自动回退另一条内置路径，最后回退外部 ffmpeg；`purego` 只用纯 Go；不再强制依赖外部 ffmpeg。
 - **HLS 分片流式下载 / AES-128 流式解密**：VOD 与直播分片边下载边写入磁盘，不再整段（最多 64MiB）读入内存；
-  AES-128 分片统一用 Go 流式解密（128KiB 缓冲，ARMv8 硬件 AES 实测约 560MB/s）；Rust 工具 `dsh-dl-rs decrypt`
-  （`aes_armv8` 实测约 170MB/s）保留供显式/测试使用，不再用于大分片；网络请求仍走 Go 安全客户端（SSRF/Range/请求头/代理），
+  AES-128 分片统一用 Go 流式解密（128KiB 缓冲；实测 4–48MiB 分片 507–574 MB/s，8 段并发聚合 2058–2648 MB/s）；
+  Rust 工具 `dsh-dl-rs decrypt` 经整块 ILP 优化后单分片约 230–479 MB/s（并发 8 段聚合 776–1166 MB/s），
+  仍不及 Go 硬件 AES，保留供显式/测试使用；网络请求仍走 Go 安全客户端（SSRF/Range/请求头/代理），
   密钥/IV 通过环境变量传递；分片并发上限 16。
 - **BT 管理增强**：`trackers[]` 自定义 tracker、`trackerSubscriptions[]`（文本/JSON/bencode 订阅自动拉取合并）、`autoSeed`（完成后转后台做种）、`seedOnly`；
   `BTTaskInfo`（tracker/peer/分片/流量/分享率/做种状态）与 NDJSON `btstats` op（`detail=true` 附 peer/分片明细）。

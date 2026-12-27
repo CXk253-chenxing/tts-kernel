@@ -482,3 +482,122 @@ func TestDASHAudioVideoTracks(t *testing.T) {
 		t.Fatalf("audio track = %q (%v)", a, rerr)
 	}
 }
+
+// TestHLSAdaptiveDecryptAlwaysGo 覆盖 HLS AES-128 解密主路径：任意分片大小都走 Go 流式，
+// 结果必须与明文一致（Go 硬件 AES 在所有尺寸都更快，见 decryptHLSAdaptive 注释）。
+func TestHLSAdaptiveDecryptAlwaysGo(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	k := &hlsKey{method: "AES-128", uri: "key.bin"}
+	dir := t.TempDir()
+	eng := &Engine{}
+
+	cases := []struct {
+		name     string
+		plainLen int
+	}{
+		{"小分片", 512 << 10},
+		{"4MiB 分片", 4 << 20},
+		{"8MiB 分片", 8 << 20},
+		{"20MiB 分片", 20 << 20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := bytes.Repeat([]byte("0123456789abcdef"), tc.plainLen/16)
+			enc := encryptAES128(t, plain, key, seqIV(3))
+			dst := filepath.Join(dir, tc.name+".bin")
+			n, err := eng.decryptHLSAdaptive(context.Background(), bytes.NewReader(enc), dst, key, k, 3, int64(len(enc)))
+			if err != nil {
+				t.Fatalf("decryptHLSAdaptive: %v", err)
+			}
+			if n != int64(len(plain)) {
+				t.Fatalf("size=%d want %d", n, len(plain))
+			}
+			got, rerr := os.ReadFile(dst)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			if !bytes.Equal(got, plain) {
+				t.Fatalf("content mismatch: got %d bytes want %d", len(got), len(plain))
+			}
+		})
+	}
+
+	// 未知长度（chunked）同样必须正确
+	plain := bytes.Repeat([]byte("0123456789abcdef"), (5<<20)/16)
+	enc := encryptAES128(t, plain, key, seqIV(4))
+	dst := filepath.Join(dir, "unknown.bin")
+	n, err := eng.decryptHLSAdaptive(context.Background(), bytes.NewReader(enc), dst, key, k, 4, -1)
+	if err != nil {
+		t.Fatalf("unknown length: %v", err)
+	}
+	if n != int64(len(plain)) {
+		t.Fatalf("unknown length size=%d want %d", n, len(plain))
+	}
+	got, _ := os.ReadFile(dst)
+	if !bytes.Equal(got, plain) {
+		t.Fatal("unknown length content mismatch")
+	}
+}
+
+// TestHLSLargeSegmentEndToEnd 端到端：8MiB 大分片 HLS 下载 + AES-128 解密，结果正确。
+func TestHLSLargeSegmentEndToEnd(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	plain := bytes.Repeat([]byte("0123456789abcdef"), (8<<20)/16)
+	enc := encryptAES128(t, plain, key, seqIV(0))
+	files := map[string][]byte{
+		"/key.bin":  key,
+		"/big.ts":   enc,
+		"/enc.m3u8": []byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:2,\nbig.ts\n#EXT-X-ENDLIST\n"),
+	}
+	srv := serveStatic(t, files)
+	defer srv.Close()
+	dir := t.TempDir()
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	task, _ := eng.Add(srv.URL+"/enc.m3u8", Options{Dir: dir, Connections: 2})
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
+	if !bytes.Equal(got, plain) {
+		t.Fatalf("8MiB 大分片解密结果不一致: got %d bytes want %d", len(got), len(plain))
+	}
+}
+
+// TestMuxAutoOrder 覆盖 DASH 合并的按大小自动选择：小文件纯 Go 优先，大文件 Rust 优先。
+func TestMuxAutoOrder(t *testing.T) {
+	const mb = int64(1 << 20)
+	cases := []struct {
+		name string
+		mode string
+		v, a int64
+		want []string
+	}{
+		{"auto 小文件纯 Go 优先", "auto", 1 * mb, 1 * mb, []string{"purego", "rust"}},
+		{"auto 刚好低于阈值", "auto", 3 * mb, 4*mb + 1024, []string{"purego", "rust"}},
+		{"auto 达到阈值走 Rust", "auto", 4 * mb, 4 * mb, []string{"rust", "purego"}},
+		{"auto 大文件走 Rust", "auto", 100 * mb, 20 * mb, []string{"rust", "purego"}},
+		{"purego 只用纯 Go", "purego", 100 * mb, 20 * mb, []string{"purego"}},
+		{"ffmpeg 不走内置合并", "ffmpeg", 100 * mb, 20 * mb, nil},
+		{"none 不走内置合并", "none", 1 * mb, 1 * mb, nil},
+		{"未知模式不走内置合并", "weird", 100 * mb, 20 * mb, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := muxAutoOrder(tc.mode, tc.v, tc.a)
+			if len(got) != len(tc.want) {
+				t.Fatalf("muxAutoOrder(%q,%d,%d)=%v want %v", tc.mode, tc.v, tc.a, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("muxAutoOrder(%q,%d,%d)=%v want %v", tc.mode, tc.v, tc.a, got, tc.want)
+				}
+			}
+		})
+	}
+}

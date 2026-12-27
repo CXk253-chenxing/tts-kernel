@@ -57,7 +57,7 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | GitHub 镜像 | `githubMirror`、`githubMirrorAuto` | 为 github.com 下载链接生成镜像前缀候选并入 `mirrors` |
 | BT 管理 | `trackers[]`、`trackerSubscriptions[]`、`autoSeed`、`seedOnly`、`seedName` | 自定义/订阅 tracker（文本/JSON/bencode）；`autoSeed=true` 下载完成后转后台做种，任务本身正常 completed，`task.seeding`/`task.seedingDone` 反映做种状态 |
 | 后处理 | `autoExtract`、`extractDir`、`extractDelete`、`category`、`autoClassify`、`postScript`、`webhooks[]` | 解压 zip/7z/rar/tar*（防 Zip Slip/符号链接/超限）；分类目录；脚本（文件路径作 argv[1] + `TTS_*` 环境变量，不经 shell）；完成后 POST JSON |
-| DASH 合并 | `muxMode`（`auto`/`purego`/`ffmpeg`/`none`） | `auto` 优先 Rust 流式 muxer（`dsh-dl-rs mux`），失败回退纯 Go（mp4ff），再回退外部 ffmpeg；`none` 保留分离轨 |
+| DASH 合并 | `muxMode`（`auto`/`purego`/`ffmpeg`/`none`） | `auto` 按输入大小自动选择：< 8MiB 优先纯 Go（mp4ff），≥ 8MiB 优先 Rust 流式 muxer（`dsh-dl-rs mux`，峰值内存恒定约 3MB）；选定路径失败回退另一条内置路径，再回退外部 ffmpeg；`purego` 只用纯 Go；`none` 保留分离轨 |
 
 任务新增字段：`files[]`、`extractedDir`、`postStatus`、`seeding`、`seedingDone`。BT 统计结构 `BTTaskInfo` 含 `trackers`、`peerCount`、`connectedPeers`、`uploadingPeers`、`downloadingPeers`、`pieceCount`、`completedPieces`、`partialPieces`、`pieceStates`、`downloaded`、`uploaded`、`ratio`、`seeding`，`detail=true` 时附 `piecesDetail[]`、`peersDetail[]`。
 

@@ -190,12 +190,20 @@ func (e *Engine) decryptHLSGo(body io.Reader, dst string, keyBytes []byte, key *
 	return n, nil
 }
 
-// decryptHLSAdaptive 选择解密实现：当前所有大小都优先 Go 流式 AES-128-CBC。
-// 实测（aarch64，32MiB 分片）：Go crypto/aes 走 ARMv8 硬件指令约 560MB/s，
-// Rust dsh-dl-rs（aes_armv8）约 170MB/s，且 Go 实现同样只有 128KiB 缓冲、内存有界；
-// 每段再 spawn 一次 Rust 进程还会增加固定开销。Rust 解密保留在 decryptHLSToFile 里，
-// 供显式调用/测试以及未来需要独立解密进程的场景。
+// decryptHLSAdaptive 解密 HLS AES-128 分片。
+//
+// 实测（aarch64 ARMv8，真实写盘，5 轮中位数）：
+//
+//	分片大小    4MiB  8MiB  16MiB  24MiB  32MiB  48MiB
+//	Go 流式     507   545   552    574    515    545   MB/s
+//	Rust 管道   230   321   401    415    479    442   MB/s
+//
+// Go crypto/aes 走 ARMv8 硬件指令且无进程/管道开销，在所有尺寸都更快（Rust 仅 0.45–0.93×），
+// 8 段并发时差距扩大到约 2.3×（Go 2058–2648 MB/s vs Rust 776–1166 MB/s）。
+// 因此这里统一走 Go 流式（128KiB 缓冲，内存有界），knownLength 仅保留给调用方语义。
+// Rust 解密保留在 decryptHLSToFile 里，供显式调用 / 测试使用。
 func (e *Engine) decryptHLSAdaptive(ctx context.Context, body io.Reader, dst string, keyBytes []byte, key *hlsKey, seq int64, knownLength int64) (int64, error) {
+	_ = knownLength
 	return e.decryptHLSGo(body, dst, keyBytes, key, seq)
 }
 
