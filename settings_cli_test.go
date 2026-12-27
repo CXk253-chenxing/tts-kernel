@@ -116,6 +116,12 @@ func TestCmdConfigBlockPrivateNetwork(t *testing.T) {
 	if code != 0 || eff["blockPrivateNetwork"] != true || eff["allowPrivateNetwork"] != false {
 		t.Fatalf("启用防护后应阻止内网: code=%d effective=%v", code, eff)
 	}
+	// 重新读取（新进程/新 Engine 从 settings.json 加载）应保持启用状态
+	code, out = run("get")
+	eff, _ = out["effective"].(map[string]any)
+	if code != 0 || eff["blockPrivateNetwork"] != true || eff["allowPrivateNetwork"] != false {
+		t.Fatalf("settings.json 持久化后应保持启用: code=%d effective=%v", code, eff)
+	}
 	code, out = run("unset", "blockPrivateNetwork")
 	eff, _ = out["effective"].(map[string]any)
 	if code != 0 || eff["blockPrivateNetwork"] != false || eff["allowPrivateNetwork"] != true {

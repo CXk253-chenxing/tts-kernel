@@ -215,6 +215,9 @@ func settingValueToSettings(s *Settings, key string, value any) {
 	case "allowPrivateNetwork":
 		v := value.(bool)
 		s.AllowPrivateNetwork = &v
+	case "blockPrivateNetwork":
+		v := value.(bool)
+		s.BlockPrivateNetwork = &v
 	case "allowHTML":
 		v := value.(bool)
 		s.AllowHTML = &v
