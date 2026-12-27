@@ -19,7 +19,7 @@
 - **下载后处理**：`autoExtract`（zip/7z/rar/tar*，防 Zip Slip/符号链接）、`extractDir`/`extractDelete`、`category`/`autoClassify`、`postScript`（文件路径作 argv[1] + `TTS_*` 环境变量，不经 shell）、`webhooks`。
 - **BT 管理**：`trackers[]`、`trackerSubscriptions[]`、`autoSeed`、`seedOnly`、`seedName`、`btUpload`；`BTTaskInfo` 与 NDJSON `btstats` op（`detail=true` 附 peer/分片明细）。
 - **运行时开关**：`tts-kernel config` 与 MCP `config` 支持 `get/set/unset/toggle/reset`，持久化到 `stateDir/settings.json`。
-- **安全**：SSRF 防护、HTML/分享页拒绝、路径/文件名清洗、白名单 fail-closed、符号链接拒绝、解压安全、跨主机敏感头剥离、aria2 RPC 加固。
+- **安全**：SSRF 防护（**默认关闭**，`blockPrivateNetwork` / `--block-private` 可启用：阻止内网/回环/链路本地/云元数据；启用后 `allowPrivateNetwork` / `--allow-private` 显式放行）、HTML/分享页拒绝、路径/文件名清洗、白名单 fail-closed、符号链接拒绝、解压安全、跨主机敏感头剥离、aria2 RPC 加固。
 - **入口**：CLI、NDJSON `serve`、MCP stdio、aria2 JSON-RPC 兼容层；MCP/NDJSON 可按需启停 aria2 端点。
 
 ## v0.6.0 新功能摘要
@@ -31,7 +31,7 @@
 - **DASH**：分片流式写盘、A/V 双轨并行、`muxMode` 按输入大小自动选择纯 Go/Rust 流式合并（失败回退另一条内置路径，最后 ffmpeg）。
 - **HLS**：分片流式落盘；AES-128 统一 Go 流式解密（128KiB 缓冲）；Rust `decrypt` 保留显式/测试使用。
 - **HTTP 高速路径**：256KiB 读缓冲、无锁令牌桶快路径、进度批量落账、主源/镜像并发探测、client/Transport 跨任务复用、H1/H2 小样本测速、默认 16 连接 / 512KiB 分片。
-- **安全加固**：SSRF、HTML/分享页、`--allow-dir` fail-closed、SFTP 主机密钥、解压安全、跨主机敏感头剥离、aria2 RPC 加固、goja 子进程沙箱。
+- **安全加固**：SSRF（默认关闭，`blockPrivateNetwork` 启用）、HTML/分享页、`--allow-dir` fail-closed、SFTP 主机密钥、解压安全、跨主机敏感头剥离、aria2 RPC 加固、goja 子进程沙箱。
 - **NDJSON 交互加固**：`rid` 回显、一次一答、`remove` op、`version` op、字段/options 白名单、长操作并发上限、任务上限。
 - **协议与运行时**：FTP 目录树/FTPES、GitHub 镜像、扩展/功能注册通道、`config` 运行时开关。
 
@@ -55,7 +55,7 @@ tts-kernel version
 - **NDJSON `serve` op**：`add`、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`；事件 `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`；请求带 `rid` 时回执回显。
 - **MCP 工具**：`download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`、`protocols`、`config`、`rpc`；别名 `chunk_download*`、`list`、`settings`、`aria2`。
 - **aria2 JSON-RPC**：`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等；默认 `127.0.0.1:6800/jsonrpc`。
-- **配置 key**：`allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
+- **配置 key**：`allowPrivateNetwork`、`blockPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
 
 完整接口与选项见 [BUILDING.md](docs/BUILDING.md)、[mcp.md](docs/mcp.md)、[aria2-rpc.md](docs/aria2-rpc.md)、[ndjson-protocol.md](docs/ndjson-protocol.md)。
 

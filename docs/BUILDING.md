@@ -129,7 +129,7 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 
 - 全协议 e2e 用构建出的二进制分别走 NDJSON 与 aria2 RPC；BT seeder 使用临时端口（`ListenPort=0`）并等分片 `Marking=false` 再关闭。
 - `go test -race` 在支持 race detector 的平台运行；沙箱不支持时以 `go vet`/常规测试为准。
-- 测试依赖回环服务；默认 SSRF 允许回环源，不需要额外环境变量。
+- 测试依赖回环服务；SSRF 防护默认关闭（`blockPrivateNetwork` 默认 false），不需要额外环境变量。
 
 ## 6. 接口与命令
 
@@ -137,18 +137,18 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 
 | 子命令 | 说明 |
 | --- | --- |
-| `fetch <url> [选项]` | 下载一个直链；`--dir/--name/--conn/--min-seg/--rate/--sha256/--checksum/--retries/--json/--proxy/--header/--user-agent/--priority/--timeout/--cleanup-on-failure/--mirror-auto/--mirror-prefix/--auto-proxy/--bt-files/--seed/--bt-upload/--tracker/--tracker-sub/--auto-seed/--resolver*/--playlist/--netdisk/--recursive/--max-depth/--max-files/--include/--exclude/--ftps-insecure/--github-mirror*/--mux-mode/--extension/--auto-extract/--extract-dir/--extract-delete/--category/--auto-classify/--post-script/--webhook/--allow-dir/--allow-private/--allow-html` |
-| `serve [选项]` | NDJSON over stdio；`--resume` 启动恢复；`--max-concurrent`、`--global-rate`、`--host-limit`、`--state`、`--allow-dir`、`--allow-private` 等；运行中可 `rpc-start` |
+| `fetch <url> [选项]` | 下载一个直链；`--dir/--name/--conn/--min-seg/--rate/--sha256/--checksum/--retries/--json/--proxy/--header/--user-agent/--priority/--timeout/--cleanup-on-failure/--mirror-auto/--mirror-prefix/--auto-proxy/--bt-files/--seed/--bt-upload/--tracker/--tracker-sub/--auto-seed/--resolver*/--playlist/--netdisk/--recursive/--max-depth/--max-files/--include/--exclude/--ftps-insecure/--github-mirror*/--mux-mode/--extension/--auto-extract/--extract-dir/--extract-delete/--category/--auto-classify/--post-script/--webhook/--allow-dir/--allow-private/--block-private/--allow-html` |
+| `serve [选项]` | NDJSON over stdio；`--resume` 启动恢复；`--max-concurrent`、`--global-rate`、`--host-limit`、`--state`、`--allow-dir`、`--allow-private`、`--block-private` 等；运行中可 `rpc-start` |
 | `mcp [选项]` | MCP stdio；与 `serve` 独立；可用 `rpc` 工具启停 aria2 RPC |
 | `rpc [选项]` | aria2 JSON-RPC 兼容层；`--listen`（默认 `127.0.0.1:6800`）、`--secret`、`--state`、并发/限速参数 |
-| `detect <url>` | 协议探测，打印 JSON（协议/大小/Range/ETag/文件名）；支持 `--state`、`--allow-private`、`--proxy`、`--header`、`--user-agent` |
-| `resolve <url> [选项]` | 只解析不下载；`--resolver`、`--resolver-path`、`--resolver-script`、`--resolver-command`、`--playlist`、`--netdisk`、`--recursive`、`--max-depth`、`--max-files`、`--include`、`--exclude`、`--allow-private`、`--extension` |
+| `detect <url>` | 协议探测，打印 JSON（协议/大小/Range/ETag/文件名）；支持 `--state`、`--allow-private`、`--block-private`、`--proxy`、`--header`、`--user-agent` |
+| `resolve <url> [选项]` | 只解析不下载；`--resolver`、`--resolver-path`、`--resolver-script`、`--resolver-command`、`--playlist`、`--netdisk`、`--recursive`、`--max-depth`、`--max-files`、`--include`、`--exclude`、`--allow-private`、`--block-private`、`--extension` |
 | `protocols` | 列出协议支持状态 |
 | `extensions` | 列出已注册扩展（`--extension` 加载清单） |
 | `config [--state DIR] get/set/unset/toggle/reset [key] [value]` | 运行时开关/默认值，持久化到 `stateDir/settings.json` |
 | `version` | 版本 |
 
-`config` 常用 key：`allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
+`config` 常用 key：`allowPrivateNetwork`、`blockPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
 
 ### 6.2 NDJSON `serve` op
 
@@ -175,7 +175,7 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 1. **Android 必须 CGO**：纯 Go 解析器在 Android 上无法读 `/etc/resolv.conf`；用 bionic `getaddrinfo`。交叉编译需 NDK clang，并加 `-checklinkname=0`。
 2. **`PR_SET_PDEATHSIG` 的线程问题**：`PDEATHSIG` 绑定设置它的线程；设置前检查 `getppid()`，并用 `runtime.LockOSThread` 固定线程，避免父进程退出后留下孤儿内核进程。
 3. **goja 沙箱内存**：沙箱改独立子进程（`__js-sandbox`）并设 `RLIMIT_AS`；Android CGO 预留约 12GB 虚拟地址，固定 4GiB 会失败，需按当前 VmSize+1GiB 设置。
-4. **SSRF 的回环例外**：默认拒绝私网/回环/链路本地/云元数据/CGNAT，但回环源任务自身允许回环（开发/测试）；公网源重定向/子请求到回环仍拒绝。`allowPrivateNetwork` / `--allow-private` 显式放行。
+4. **SSRF 防护默认关闭**：默认允许内网/回环（本地 NAS、split-DNS 域名、解析器返回的内网地址都能正常下载）；需要严格防护时启用 `blockPrivateNetwork`（设置 / `--block-private` / `TTS_BLOCK_PRIVATE_NETWORK=1`），启用后才阻止私网/回环/链路本地/云元数据/CGNAT 及重定向/子请求目标，并可用 `allowPrivateNetwork` / `--allow-private` / `TTS_ALLOW_PRIVATE_NETWORK=1` 显式放行（回环源任务默认允许回环）。
 5. **HTML 误下**：分享页/错误页返回 HTML 时不能当文件完成；探测到 HTML 默认拒绝（`allowHTML` 放行；`.html/.htm` 链接视为明确要网页）；Range 206 与 gzip HTML 也要识别。
 6. **SFTP 主机密钥**：默认校验 `~/.ssh/known_hosts`，缺失即拒绝；只有显式 `sshInsecureIgnoreHostKey` 跳过；测试不要依赖“默认不校验”。
 7. **解压安全**：拒绝覆盖已有文件、拒绝 `extractDir`/分类目录的符号链接祖先、拒绝 Zip Slip/绝对或越界链接；条目数上限 20000；tar 仅允许包内安全相对链接。

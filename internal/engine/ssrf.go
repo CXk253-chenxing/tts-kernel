@@ -14,12 +14,26 @@ import (
 // 环境变量：显式允许访问内网/回环（测试、局域网下载等场景）。
 const envAllowPrivateNetwork = "TTS_ALLOW_PRIVATE_NETWORK"
 
+// 环境变量：启用 SSRF 防护（阻止内网/回环/链路本地/云元数据）。默认关闭。
+const envBlockPrivateNetwork = "TTS_BLOCK_PRIVATE_NETWORK"
+
+func envTruthy(name string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
 // allowPrivateNetwork 判断当前任务是否允许访问内网地址（RFC1918 / 链路本地 / 元数据等）。
+// SSRF 防护默认关闭（默认允许内网/回环，避免把局域网 NAS、split-DNS 域名、解析器返回的内网地址
+// 等正常下载误拒）；需要严格防护时显式启用 blockPrivateNetwork（设置 / 选项 / TTS_BLOCK_PRIVATE_NETWORK=1），
+// 启用后仍可用 allowPrivateNetwork（设置 / 选项 / TTS_ALLOW_PRIVATE_NETWORK=1）按任务或全局放行。
 func allowPrivateNetwork(e *Engine, opts Options) bool {
-	if opts.AllowPrivateNetwork || os.Getenv(envAllowPrivateNetwork) == "1" || os.Getenv(envAllowPrivateNetwork) == "true" {
+	if opts.AllowPrivateNetwork || envTruthy(envAllowPrivateNetwork) || e.allowPrivateNetworkEnabled() {
 		return true
 	}
-	return e.allowPrivateNetworkEnabled()
+	if opts.BlockPrivateNetwork || envTruthy(envBlockPrivateNetwork) {
+		return false
+	}
+	return !e.blockPrivateNetworkEnabled()
 }
 
 // hostIsLoopback 粗略判断 host（可带端口/方括号）是否为本机回环。
@@ -71,6 +85,21 @@ func isBlockedPrivateIP(ip net.IP, allowLoopback bool) bool {
 	return false
 }
 
+// filterAllowedIPs 把 DNS 解析结果分成「可拨号的 IP」与「被阻止的 IP（取第一个）」。
+// 混合解析（既有公网又有内网记录）时只拨号公网 IP；全部被阻止时调用方拒绝。
+func filterAllowedIPs(addrs []net.IPAddr, allowLoopback bool) (allowed []net.IP, blocked net.IP) {
+	for _, a := range addrs {
+		if isBlockedPrivateIP(a.IP, allowLoopback) {
+			if blocked == nil {
+				blocked = a.IP
+			}
+			continue
+		}
+		allowed = append(allowed, a.IP)
+	}
+	return allowed, blocked
+}
+
 // checkSSRFURL 在真正发起请求前检查目标 URL 是否指向内网/回环/元数据地址。
 // allowPrivate=true 时不做私网限制；allowLoopback 由客户端决定（回环源的子请求/重定向规则）。
 func checkSSRFURL(ctx context.Context, u *url.URL, allowPrivate, allowLoopback bool) error {
@@ -108,10 +137,11 @@ func checkSSRFURL(ctx context.Context, u *url.URL, allowPrivate, allowLoopback b
 	if err != nil {
 		return nil // 解析失败交给实际拨号错误处理
 	}
-	for _, a := range addrs {
-		if isBlockedPrivateIP(a.IP, allowLoopback) {
-			return fmt.Errorf("SSRF 防护：域名 %s 解析到内网/回环地址 %s，已拒绝（可设置 allowPrivateNetwork=true 显式允许）", host, a.IP.String())
-		}
+	// 混合解析（既有公网又有内网记录，例如 split-DNS）时只放行公网 IP（拨号侧会过滤掉被阻止的 IP），
+	// 只有全部解析结果都被阻止才拒绝，避免正常域名因为一条内网 A 记录被整体误拒。
+	allowedIPs, blockedIP := filterAllowedIPs(addrs, allowLoopback)
+	if len(allowedIPs) == 0 && blockedIP != nil {
+		return fmt.Errorf("SSRF 防护：域名 %s 解析到内网/回环地址 %s，已拒绝（可设置 allowPrivateNetwork=true 显式允许）", host, blockedIP.String())
 	}
 	return nil
 }
@@ -149,18 +179,25 @@ func safeDialContext(allowPrivate, allowLoopback bool, proxyHost string) func(ct
 		if err != nil {
 			return nil, err
 		}
-		var chosen net.IP
-		for _, a := range addrs {
-			if isBlockedPrivateIP(a.IP, allowLoopback) {
-				return nil, fmt.Errorf("SSRF 防护：域名 %s 解析到内网/回环地址 %s，拒绝连接（可设置 allowPrivateNetwork=true 显式允许）", host, a.IP.String())
+		// 过滤被阻止的 IP（混合解析时仍可拨号到公网 IP）；逐个尝试直到连上（首个不可达时换下一个）。
+		allowed, blockedIP := filterAllowedIPs(addrs, allowLoopback)
+		if len(allowed) == 0 {
+			if blockedIP != nil {
+				return nil, fmt.Errorf("SSRF 防护：域名 %s 解析到内网/回环地址 %s，拒绝连接（可设置 allowPrivateNetwork=true 显式允许）", host, blockedIP.String())
 			}
-			if chosen == nil {
-				chosen = a.IP
-			}
-		}
-		if chosen == nil {
 			return nil, fmt.Errorf("无法解析主机 %s", host)
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(chosen.String(), port))
+		var lastErr error
+		for _, ip := range allowed {
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, lastErr
 	}
 }

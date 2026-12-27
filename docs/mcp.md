@@ -17,7 +17,8 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `--state <目录>` | 状态目录（默认 `~/.dsh/tts-kernel`） |
 | `--dir <目录>` | 默认下载目录（未传时为第一个 `--allow-dir` 或当前目录） |
 | `--allow-dir <目录>` | 目录白名单（可重复；显式配置但全部为空/非法时启动失败） |
-| `--allow-private` | 允许访问内网/回环/链路本地/云元数据地址（默认拒绝，SSRF 防护） |
+| `--allow-private` | 启用 SSRF 防护时显式允许访问内网/回环/链路本地地址（默认 false） |
+| `--block-private` | 启用 SSRF 防护：阻止访问内网/回环/链路本地/云元数据地址（默认 false：默认允许） |
 | `--allow-html` | 允许下载 HTML 响应（默认拒绝分享页/错误页 HTML） |
 | `--resume` | 启动时自动恢复暂停的任务 |
 | `--max-concurrent <n>` / `--global-rate <n>` / `--host-limit <n>` | 并发/全局限速/每主机连接上限 |
@@ -44,7 +45,7 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `status`（`list` / `chunk_download_status`） | 任务列表；传 `id` 返回单个任务 |
 | `wait`（`chunk_download_wait`） | 等待任务完成（含后处理），`timeoutMs` 默认 120s，上限 600s |
 | `control`（`chunk_download_control`） | `pause` / `resume` / `cancel` / `retry` / `remove` / `limit` / `pauseAll` / `resumeAll` / `clear`；`limit` 可带 `id` 做任务级限速，否则全局；`remove` 只移除内核记录，不删磁盘文件 |
-| `probe`（`chunk_download_probe`） | 协议/大小/Range/ETag/文件名/Content-Type/是否 HTML；支持 `headers`、`userAgent`、`allowPrivateNetwork` |
+| `probe`（`chunk_download_probe`） | 协议/大小/Range/ETag/文件名/Content-Type/是否 HTML；支持 `headers`、`userAgent`、`allowPrivateNetwork`、`blockPrivateNetwork` |
 | `resolve`（`chunk_download_resolve`） | 只解析不下载（视频页/播放列表/网盘分享/FTP 目录树/递归网页）；返回 `items`、`sharePage` 提示；敏感请求头脱敏 |
 | `bt`（`chunk_download_bt`） | BT 任务 tracker/peer/分片/流量/分享率统计；`detail=true` 附明细 |
 | `verify`（`chunk_download_verify`） | 校验本地文件：`path` + `checksum`（裸 hex / `algo:hex` / SRI） |
@@ -61,7 +62,8 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 
 | key | 类型 | 说明 |
 |---|---|---|
-| `allowPrivateNetwork` | bool | 全局允许内网/回环/链路本地地址（SSRF 放行；默认 false，高风险） |
+| `allowPrivateNetwork` | bool | 启用 SSRF 防护时显式允许内网/回环/链路本地地址（默认 false；未启用防护时无需设置） |
+| `blockPrivateNetwork` | bool | 启用 SSRF 防护：阻止内网/回环/链路本地/云元数据（默认 false：默认允许） |
 | `allowHTML` | bool | 全局允许 HTML 响应当文件下载（默认 false） |
 | `maxConcurrent` | int | 同时下载任务数上限（0=不限；立即生效） |
 | `globalRate` | int | 全局限速（字节/秒；立即生效） |

@@ -52,7 +52,7 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | 分组 | 字段 | 说明 |
 | --- | --- | --- |
 | 解析器 | `resolver`（`auto`/`ytdlp`/`js`/`command`/`none`）、`resolverPath`、`resolverScript`、`resolverCommand`、`resolverArgs[]`、`playlist`、`netdisk` | 视频页/播放列表/网盘解析；解析结果仍交给内核下载。`auto` 只对已知分享域名或 `playlist`/`netdisk=true` 才调 yt-dlp；未安装 yt-dlp 且最终探测到 HTML 分享页时，下载会明确失败并提示需要解析器（不会把网页当文件） |
-| 安全 | `allowPrivateNetwork`（默认 false）、`allowHTML`（默认 false） | `allowPrivateNetwork` 允许访问内网/回环/链路本地（默认拒绝私网与云元数据，及重定向/子请求目标）；`allowHTML` 允许下载 HTML 响应（默认拒绝非 .html 的 HTML 页面） |
+| 安全 | `allowPrivateNetwork`（默认 false）、`blockPrivateNetwork`（默认 false）、`allowHTML`（默认 false） | SSRF 防护默认关闭（默认允许内网/回环）；`blockPrivateNetwork` 启用后阻止私网/回环/链路本地/云元数据及重定向/子请求目标，`allowPrivateNetwork` 在启用时显式放行；`allowHTML` 允许下载 HTML 响应（默认拒绝非 .html 的 HTML 页面） |
 | 递归 / FTP 目录树 | `recursive`、`maxDepth`（默认 2，上限 5）、`maxFiles`（默认 200，上限 1000）、`includePattern`、`excludePattern`、`relDir`、`ftpsInsecure` | HTTP 页面递归（仅同 host）、FTP/FTPS/FTPES 目录树；`ftps://`、`ftpes://` 均为显式 AUTH TLS + PROT P |
 | GitHub 镜像 | `githubMirror`、`githubMirrorAuto` | 为 github.com 下载链接生成镜像前缀候选并入 `mirrors` |
 | BT 管理 | `trackers[]`、`trackerSubscriptions[]`、`autoSeed`、`seedOnly`、`seedName` | 自定义/订阅 tracker（文本/JSON/bencode）；`autoSeed=true` 下载完成后转后台做种，任务本身正常 completed，`task.seeding`/`task.seedingDone` 反映做种状态 |

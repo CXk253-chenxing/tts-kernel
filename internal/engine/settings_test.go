@@ -112,19 +112,22 @@ func TestSettingsRuntimeSwitchesAndAllowHTML(t *testing.T) {
 	if err := eng.SetSetting("hostLimit", 5); err != nil {
 		t.Fatal(err)
 	}
+	if err := eng.SetSetting("blockPrivateNetwork", true); err != nil {
+		t.Fatal(err)
+	}
 	if err := eng.SetSetting("allowPrivateNetwork", true); err != nil {
 		t.Fatal(err)
 	}
 	if eng.MaxConcurrent() != 2 || eng.GlobalRate() != 1000 || eng.HostLimit() != 5 || !allowPrivateNetwork(eng, Options{}) {
 		t.Fatalf("运行时开关未生效: max=%d rate=%d host=%d priv=%v", eng.MaxConcurrent(), eng.GlobalRate(), eng.HostLimit(), allowPrivateNetwork(eng, Options{}))
 	}
-	for _, key := range []string{"maxConcurrent", "globalRate", "hostLimit", "allowPrivateNetwork"} {
+	for _, key := range []string{"maxConcurrent", "globalRate", "hostLimit", "allowPrivateNetwork", "blockPrivateNetwork"} {
 		if err := eng.UnsetSetting(key); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if eng.MaxConcurrent() != 0 || eng.GlobalRate() != 0 || eng.HostLimit() != 32 || allowPrivateNetwork(eng, Options{}) {
-		t.Fatalf("unset 后未回退默认: max=%d rate=%d host=%d priv=%v", eng.MaxConcurrent(), eng.GlobalRate(), eng.HostLimit(), allowPrivateNetwork(eng, Options{}))
+	if eng.MaxConcurrent() != 0 || eng.GlobalRate() != 0 || eng.HostLimit() != 32 || !allowPrivateNetwork(eng, Options{}) {
+		t.Fatalf("unset 后应回退默认（SSRF 防护关闭）: max=%d rate=%d host=%d priv=%v", eng.MaxConcurrent(), eng.GlobalRate(), eng.HostLimit(), allowPrivateNetwork(eng, Options{}))
 	}
 	for _, tc := range []struct {
 		key string

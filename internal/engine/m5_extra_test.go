@@ -155,8 +155,12 @@ func TestClientForCachesBySecurityKey(t *testing.T) {
 	if d := eng.clientFor(Options{HTTPMode: "h2"}); d == a {
 		t.Fatal("HTTP/2 模式不同不应复用 client")
 	}
-	if e := eng.clientFor(Options{AllowPrivateNetwork: true}); e == a {
-		t.Fatal("allowPrivateNetwork 不同不应复用 client（安全策略不同）")
+	blocked := eng.clientFor(Options{BlockPrivateNetwork: true})
+	if blocked == a {
+		t.Fatal("blockPrivateNetwork 不同不应复用 client（安全策略不同）")
+	}
+	if allowed := eng.clientFor(Options{BlockPrivateNetwork: true, AllowPrivateNetwork: true}); allowed == blocked {
+		t.Fatal("启用防护时 allowPrivateNetwork 不同不应复用 client")
 	}
 }
 

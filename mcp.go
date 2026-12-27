@@ -114,7 +114,7 @@ func (s *mcpServer) handleRequest(req mcpRequest) (any, *mcpRPCError) {
 				"logging":   map[string]any{},
 			},
 			"serverInfo":   map[string]any{"name": "tts-kernel", "version": kernelVersion},
-			"instructions": "TTS Kernel MCP 服务：提供 download/status/wait/control/probe/resolve/bt/verify/extensions/config/rpc 工具；与插件使用的 NDJSON serve 协议相互独立。config 可切换 allowPrivateNetwork/allowHTML/httpMode/muxMode/proxy/autoProxy/maxConcurrent/globalRate 等全局开关。",
+			"instructions": "TTS Kernel MCP 服务：提供 download/status/wait/control/probe/resolve/bt/verify/extensions/config/rpc 工具；与插件使用的 NDJSON serve 协议相互独立。config 可切换 allowPrivateNetwork/blockPrivateNetwork/allowHTML/httpMode/muxMode/proxy/autoProxy/maxConcurrent/globalRate 等全局开关（SSRF 防护默认关闭）。",
 		}, nil
 	case "notifications/initialized", "notifications/cancelled", "notifications/roots/list_changed":
 		return nil, nil

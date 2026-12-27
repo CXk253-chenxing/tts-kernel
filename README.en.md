@@ -23,7 +23,7 @@
 - **Post-processing**: `autoExtract` (zip/7z/rar/tar*, Zip-Slip/symlink/size guarded), `extractDir`/`extractDelete`, `category`/`autoClassify`, `postScript` (file path as argv[1] + `TTS_*` env vars, no shell), `webhooks`.
 - **BT management**: `trackers[]`, `trackerSubscriptions[]`, `autoSeed`, `seedOnly`, `seedName`, `btUpload`; `BTTaskInfo` and NDJSON `btstats` op (`detail=true` adds peer/piece details).
 - **Runtime switches**: `tts-kernel config` and MCP `config` support `get/set/unset/toggle/reset`, persisted to `stateDir/settings.json`.
-- **Security**: SSRF guard, HTML/share-page rejection, filename/path sanitizing, fail-closed allow-lists, symlink rejection, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening.
+- **Security**: SSRF guard (**off by default**; enable with `blockPrivateNetwork` / `--block-private` to block private/loopback/link-local/cloud-metadata targets, then `allowPrivateNetwork` / `--allow-private` opts back in), HTML/share-page rejection, filename/path sanitizing, fail-closed allow-lists, symlink rejection, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening.
 - **Entry points**: CLI, NDJSON `serve`, MCP stdio, aria2 JSON-RPC compatible layer; MCP/NDJSON can start/stop aria2 endpoints on demand.
 
 ## New in v0.6.0
@@ -35,7 +35,7 @@
 - **DASH**: segments stream to disk, A/V tracks download in parallel, `muxMode` picks pure Go or Rust streaming by input size (fallback to the other built-in path, then ffmpeg).
 - **HLS**: segments stream to disk; AES-128 uses Go streaming decryption (128KiB buffer); Rust `decrypt` is kept for explicit/test use.
 - **HTTP fast path**: 256KiB read buffers, lock-free token-bucket fast path, batched progress, concurrent primary/mirror probes, cross-task client/transport reuse, H1/H2 small-sample speed test, default 16 connections / 512KiB segments.
-- **Security hardening**: SSRF, HTML/share-page rejection, fail-closed `--allow-dir`, SFTP host key verification, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening, goja subprocess sandbox.
+- **Security hardening**: SSRF (off by default; enable with `blockPrivateNetwork`), HTML/share-page rejection, fail-closed `--allow-dir`, SFTP host key verification, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening, goja subprocess sandbox.
 - **NDJSON hardening**: `rid` echo, one reply per request, `remove` op, `version` op, field/options allow-lists, long-operation concurrency cap, task cap.
 - **Protocols & runtime**: FTP directory trees/FTPES, GitHub mirrors, extension/feature registry, `config` runtime switches.
 
@@ -59,7 +59,7 @@ tts-kernel version
 - **NDJSON `serve` ops**: `add`, `list`, `pause`, `resume`, `cancel`, `retry`, `remove`, `limit`, `resolve`, `version`, `btstats`, `extensions`, `register`, `unregister`, `rpc-start`, `rpc-status`, `rpc-stop`, `shutdown`; events `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`; receipts echo `rid` when provided.
 - **MCP tools**: `download`, `status`, `wait`, `control`, `probe`, `resolve`, `bt`, `verify`, `extensions`, `protocols`, `config`, `rpc`; aliases `chunk_download*`, `list`, `settings`, `aria2`.
 - **aria2 JSON-RPC**: `addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` etc.; default `127.0.0.1:6800/jsonrpc`.
-- **Config keys**: `allowPrivateNetwork`, `allowHTML`, `maxConcurrent`, `globalRate`, `hostLimit`, `connections`, `minSegmentSize`, `httpMode`, `muxMode`, `proxy`, `autoProxy`, `resolver`, `jsRuntime`, `githubMirrorAuto`, `verifyResume`, `fsync`, `autoExtract`, `autoClassify`, `autoSeed`, `btUpload`, `ftpsInsecure`, `autoMirror`, `githubMirror`, `category`.
+- **Config keys**: `allowPrivateNetwork`, `blockPrivateNetwork`, `allowHTML`, `maxConcurrent`, `globalRate`, `hostLimit`, `connections`, `minSegmentSize`, `httpMode`, `muxMode`, `proxy`, `autoProxy`, `resolver`, `jsRuntime`, `githubMirrorAuto`, `verifyResume`, `fsync`, `autoExtract`, `autoClassify`, `autoSeed`, `btUpload`, `ftpsInsecure`, `autoMirror`, `githubMirror`, `category`.
 
 Full interfaces and options: [BUILDING.md](docs/BUILDING.md), [mcp.md](docs/mcp.md), [aria2-rpc.md](docs/aria2-rpc.md), [ndjson-protocol.md](docs/ndjson-protocol.md).
 

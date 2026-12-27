@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -175,8 +176,30 @@ func TestSSRFCheckURL(t *testing.T) {
 	}
 }
 
+// TestSSRFFilterAllowedIPs：混合解析（公网+内网）时只允许公网 IP；全部内网才拒绝。
+func TestSSRFFilterAllowedIPs(t *testing.T) {
+	addrs := []net.IPAddr{{IP: net.ParseIP("10.0.0.1")}, {IP: net.ParseIP("8.8.8.8")}, {IP: net.ParseIP("192.168.1.5")}}
+	allowed, blocked := filterAllowedIPs(addrs, false)
+	if len(allowed) != 1 || !allowed[0].Equal(net.ParseIP("8.8.8.8")) || blocked == nil {
+		t.Fatalf("混合解析应只放行公网 IP: allowed=%v blocked=%v", allowed, blocked)
+	}
+	allPrivate := []net.IPAddr{{IP: net.ParseIP("10.0.0.1")}, {IP: net.ParseIP("192.168.1.5")}}
+	allowed, blocked = filterAllowedIPs(allPrivate, false)
+	if len(allowed) != 0 || blocked == nil {
+		t.Fatalf("全部内网应无可用 IP: allowed=%v blocked=%v", allowed, blocked)
+	}
+	loop := []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}
+	if a, _ := filterAllowedIPs(loop, true); len(a) != 1 {
+		t.Fatal("allowLoopback=true 时应允许回环")
+	}
+	if a, _ := filterAllowedIPs(loop, false); len(a) != 0 {
+		t.Fatal("allowLoopback=false 时应阻止回环")
+	}
+}
+
 func TestSSRFBlocksPrivateTargetAndRedirect(t *testing.T) {
-	eng := New(t.TempDir(), nil)
+	// SSRF 防护默认关闭；启用 blockPrivateNetwork 后才阻止内网/回环/元数据
+	eng := NewWithConfig(t.TempDir(), Config{BlockPrivateNetwork: true}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// 直接私网地址
@@ -200,6 +223,36 @@ func TestSSRFBlocksPrivateTargetAndRedirect(t *testing.T) {
 	done2, _ := eng.Wait(ctx, task2.ID)
 	if done2.Status != StatusFailed || !strings.Contains(done2.Error, "SSRF") {
 		t.Fatalf("重定向到元数据地址应被 SSRF 拦截，got status=%s err=%q", done2.Status, done2.Error)
+	}
+}
+
+// TestSSRFGuardOffByDefault：SSRF 防护默认关闭（默认允许内网/回环），可通过 blockPrivateNetwork 开关启用。
+func TestSSRFGuardOffByDefault(t *testing.T) {
+	t.Setenv(envAllowPrivateNetwork, "")
+	t.Setenv(envBlockPrivateNetwork, "")
+	eng := New(t.TempDir(), nil)
+	if !allowPrivateNetwork(eng, Options{}) {
+		t.Fatal("默认应允许访问内网/回环（SSRF 防护默认关闭）")
+	}
+	if err := eng.SetSetting("blockPrivateNetwork", true); err != nil {
+		t.Fatal(err)
+	}
+	if allowPrivateNetwork(eng, Options{}) {
+		t.Fatal("blockPrivateNetwork=true 时应阻止内网/回环")
+	}
+	if !allowPrivateNetwork(eng, Options{AllowPrivateNetwork: true}) {
+		t.Fatal("启用防护时 allowPrivateNetwork=true 应显式放行")
+	}
+	if err := eng.UnsetSetting("blockPrivateNetwork"); err != nil {
+		t.Fatal(err)
+	}
+	if !allowPrivateNetwork(eng, Options{}) {
+		t.Fatal("关闭 blockPrivateNetwork 后应恢复默认允许")
+	}
+	// 显式 block 选项（任务级）也能启用防护
+	eng2 := New(t.TempDir(), nil)
+	if allowPrivateNetwork(eng2, Options{BlockPrivateNetwork: true}) {
+		t.Fatal("Options.BlockPrivateNetwork=true 应阻止内网/回环")
 	}
 }
 

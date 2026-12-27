@@ -15,7 +15,7 @@
 - **DASH**：分片流式写盘、并发上限 16；视频/音频双轨并行（连接按 3:1 拆分）；`muxMode`（`auto`/`purego`/`ffmpeg`/`none`），`auto` 按输入大小自动选择纯 Go `mp4ff` 或 Rust `dsh-dl-rs mux`（只保存 sample 元数据，峰值内存更低），失败回退另一条内置路径，最后回退外部 ffmpeg；`purego` 只用纯 Go。
 - **HLS**：VOD 与直播分片边下载边写入磁盘，不再整段（最多 64MiB）读入内存；AES-128 分片统一用 Go 流式解密（128KiB 缓冲）；Rust `dsh-dl-rs decrypt` 保留显式/测试使用；分片并发上限 16。
 - **HTTP 高速路径**：256KiB 读缓冲、不限速令牌桶无锁快路径、进度按 1MiB/100ms 批量落账；主源/镜像并发探测（最多 8 个）、client/Transport 跨任务复用、H1/H2 小样本测速（32/64/128KiB）、默认 16 连接 / 512KiB 分片。
-- **安全加固**：SSRF 防护（默认拒绝私网/回环/链路本地/云元数据/CGNAT，覆盖重定向/子请求/镜像，拨号按解析 IP 防 DNS 重绑定；`--allow-private` / `allowPrivateNetwork` 显式放行）；分享页/错误页 HTML 默认拒绝（`allowHTML` 显式放行；`.html/.htm` 链接视为明确要网页）；`--allow-dir` / `allowedDirRoots` fail-closed；文件名/路径清洗、写入前拒绝符号链接；跨主机子请求不发送敏感头、重定向上限并跨域剥离；HLS/DASH 分片数/大小/并发上限；ffmpeg 使用临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；aria2 RPC 拒绝跨站 Origin、非回环 Host（无 secret 时）与非法 JSONP。
+- **安全加固**：SSRF 防护（**默认关闭**，`blockPrivateNetwork` / `--block-private` 启用后阻止私网/回环/链路本地/云元数据/CGNAT，覆盖重定向/子请求/镜像，拨号按解析 IP 防 DNS 重绑定；启用后 `--allow-private` / `allowPrivateNetwork` 显式放行）；分享页/错误页 HTML 默认拒绝（`allowHTML` 显式放行；`.html/.htm` 链接视为明确要网页）；`--allow-dir` / `allowedDirRoots` fail-closed；文件名/路径清洗、写入前拒绝符号链接；跨主机子请求不发送敏感头、重定向上限并跨域剥离；HLS/DASH 分片数/大小/并发上限；ffmpeg 使用临时文件 + `-nostdin` + `-protocol_whitelist file,pipe`；aria2 RPC 拒绝跨站 Origin、非回环 Host（无 secret 时）与非法 JSONP。
 - **NDJSON 交互加固**：请求可带 `rid`，回执原样回显；一次请求只回一行（`add` 部分失败把 `failed`/`errors` 并入 `added`）；新增 `remove` op（彻底移除任务记录并停止后台自动做种，不删磁盘文件）；`version` op（`api`/`minPlugin`）供插件握手；`add` 每 URL 独立 90s 预算、总 100s；`--allow-dir` 全空/非法时启动失败。
 - **协议与运行时**：HTTP/HTTPS（HTTP/1.1 与 HTTP/2 自动择优）、FTP/FTPS/FTPES、SFTP、Metalink（`.meta4`）、HLS、DASH、BitTorrent（`.torrent`/magnet）、ED2K（server.met + KAD）；`config` 运行时开关（get/set/unset/toggle/reset，持久化到 `stateDir/settings.json`）；扩展/功能注册通道（`extensions` / `register` / `unregister`、scheme resolver、`download.completed|failed` hooks）。
 
@@ -36,7 +36,7 @@ tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]
 tts-kernel version
 ```
 
-`fetch` 常用选项：`--dir`、`--name`、`--conn`（默认 16）、`--min-seg`（默认 512KiB）、`--rate`、`--sha256`、`--checksum`（裸 hex / `algo:hex` / SRI；md5/sha1/sha256/sha512）、`--retries`、`--state`、`--json`、`--proxy`、`--header`、`--user-agent`、`--priority`、`--max-concurrent`、`--global-rate`、`--host-limit`、`--resume`、`--verify-resume`、`--timeout`、`--cleanup-on-failure`、`--mirror-auto`、`--mirror-prefix`、`--auto-proxy`、`--bt-files`、`--seed`、`--seed-ratio`、`--seed-time`、`--bt-upload`、`--tracker`、`--tracker-sub`、`--auto-seed`、`--resolver*`、`--playlist`、`--netdisk`、`--recursive`、`--max-depth`、`--max-files`、`--include`、`--exclude`、`--ftps-insecure`、`--github-mirror`、`--github-mirror-auto`、`--mux-mode`、`--extension`、`--auto-extract`、`--extract-dir`、`--extract-delete`、`--category`、`--auto-classify`、`--post-script`、`--webhook`、`--allow-dir`、`--allow-private`、`--allow-html`。
+`fetch` 常用选项：`--dir`、`--name`、`--conn`（默认 16）、`--min-seg`（默认 512KiB）、`--rate`、`--sha256`、`--checksum`（裸 hex / `algo:hex` / SRI；md5/sha1/sha256/sha512）、`--retries`、`--state`、`--json`、`--proxy`、`--header`、`--user-agent`、`--priority`、`--max-concurrent`、`--global-rate`、`--host-limit`、`--resume`、`--verify-resume`、`--timeout`、`--cleanup-on-failure`、`--mirror-auto`、`--mirror-prefix`、`--auto-proxy`、`--bt-files`、`--seed`、`--seed-ratio`、`--seed-time`、`--bt-upload`、`--tracker`、`--tracker-sub`、`--auto-seed`、`--resolver*`、`--playlist`、`--netdisk`、`--recursive`、`--max-depth`、`--max-files`、`--include`、`--exclude`、`--ftps-insecure`、`--github-mirror`、`--github-mirror-auto`、`--mux-mode`、`--extension`、`--auto-extract`、`--extract-dir`、`--extract-delete`、`--category`、`--auto-classify`、`--post-script`、`--webhook`、`--allow-dir`、`--allow-private`、`--block-private`、`--allow-html`。
 
 ### NDJSON `serve` op
 
@@ -54,11 +54,11 @@ tts-kernel version
 
 ### 配置 key
 
-`allowPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
+`allowPrivateNetwork`、`blockPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
 
 ## 安全
 
-- **SSRF**：默认拒绝私网/回环/链路本地/云元数据/CGNAT 及重定向/子请求目标；拨号按解析 IP 校验；回环源任务自身允许回环；`--allow-private` / `allowPrivateNetwork` 显式放行。
+- **SSRF**：防护默认关闭（默认允许内网/回环）；`blockPrivateNetwork` / `--block-private` 启用后拒绝私网/回环/链路本地/云元数据/CGNAT 及重定向/子请求目标，拨号按解析 IP 校验；启用后 `--allow-private` / `allowPrivateNetwork` 显式放行；回环源任务默认允许回环。
 - **HTML / 分享页**：默认拒绝非 `.html/.htm` 的 HTML 响应；`allowHTML` 显式放行；Range 206 与 gzip HTML 也能识别。
 - **路径**：文件名只接受纯文件名；目录白名单 fail-closed；写入前拒绝符号链接；解压拒绝覆盖已有文件/符号链接祖先/Zip Slip/越界链接，条目数上限 20000。
 - **请求与子进程**：请求头拒绝危险头与 CR/LF；跨主机子请求剥离敏感头；重定向上限 10 跳；yt-dlp/扩展拒绝 `-` 开头 URL；goja 沙箱独立子进程 + RLIMIT_AS；ffmpeg 临时文件 + 协议白名单 + `-nostdin`。

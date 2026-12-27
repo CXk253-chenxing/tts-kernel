@@ -27,8 +27,11 @@ type Config struct {
 	MirrorPrefixes []string // AutoMirror 的镜像前缀（如 https://gh-proxy.com/）
 	OverseasHosts  []string // AutoProxy 模式下走代理的域名后缀（空 = DefaultOverseasHosts）
 	ED2KServers    []string // 默认 ED2K 服务器列表
-	// AllowPrivateNetwork 允许访问内网/回环地址（默认 false：防止 SSRF）。
+	// AllowPrivateNetwork 允许访问内网/回环地址（默认 false）。
+	// 注意：SSRF 防护默认关闭（见 BlockPrivateNetwork）；本字段仅在启用防护时用于显式放行。
 	AllowPrivateNetwork bool
+	// BlockPrivateNetwork 启用 SSRF 防护：阻止访问内网/回环/链路本地/云元数据（默认 false：默认允许）。
+	BlockPrivateNetwork bool
 }
 
 // Engine 是内核的入口：管理任务、事件与状态目录。
@@ -46,11 +49,13 @@ type Engine struct {
 	btGlobal            *rate.Limiter
 	maxTasks            int // 任务总数上限（防解析展开/批量 add 打爆内存），默认 20000
 	allowPrivateNetwork bool
+	blockPrivateNetwork bool
 
 	// settingsMu 保护运行期可切换设置（settings / allowPrivateNetwork / hostLimit）
 	settingsMu              sync.RWMutex
 	settings                Settings
 	baseAllowPrivateNetwork bool
+	baseBlockPrivateNetwork bool
 	baseMaxConcurrent       int
 	baseGlobalRate          int64
 	baseHostLimit           int
@@ -95,6 +100,8 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers,
 		allowPrivateNetwork:     cfg.AllowPrivateNetwork,
 		baseAllowPrivateNetwork: cfg.AllowPrivateNetwork,
+		blockPrivateNetwork:     cfg.BlockPrivateNetwork,
+		baseBlockPrivateNetwork: cfg.BlockPrivateNetwork,
 		baseMaxConcurrent:       cfg.MaxConcurrent, baseGlobalRate: cfg.GlobalRate, baseHostLimit: cfg.HostLimit}
 	if e.hostLimit <= 0 {
 		e.hostLimit = 32

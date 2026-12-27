@@ -13,6 +13,7 @@ import (
 // 指针字段用于区分「未设置」与「显式设为 false/0」；未设置的项回退到引擎/代码默认值。
 type Settings struct {
 	AllowPrivateNetwork *bool   `json:"allowPrivateNetwork,omitempty"`
+	BlockPrivateNetwork *bool   `json:"blockPrivateNetwork,omitempty"`
 	AllowHTML           *bool   `json:"allowHTML,omitempty"`
 	MaxConcurrent       *int    `json:"maxConcurrent,omitempty"`
 	GlobalRate          *int64  `json:"globalRate,omitempty"`
@@ -48,7 +49,8 @@ type SettingSpec struct {
 // SupportedSettings 返回可切换开关的清单（按 key 排序由 map 顺序不保证；调用方可自行排序）。
 func SupportedSettings() map[string]SettingSpec {
 	return map[string]SettingSpec{
-		"allowPrivateNetwork": {Type: "bool", Description: "全局允许访问内网/回环/链路本地地址（SSRF 放行；默认 false）"},
+		"allowPrivateNetwork": {Type: "bool", Description: "启用 SSRF 防护时显式允许访问内网/回环/链路本地地址（默认 false；未启用防护时无需设置）"},
+		"blockPrivateNetwork": {Type: "bool", Description: "启用 SSRF 防护：阻止访问内网/回环/链路本地/云元数据（默认 false：默认允许）"},
 		"allowHTML":           {Type: "bool", Description: "全局允许把 HTML 响应当文件下载（默认 false，防分享页误下）"},
 		"maxConcurrent":       {Type: "int", Description: "同时下载任务数上限（0=不限）"},
 		"globalRate":          {Type: "int", Description: "全局限速（字节/秒，0=不限）"},
@@ -107,6 +109,10 @@ func settingValueFromSettings(s *Settings, key string) (any, bool) {
 	case "allowPrivateNetwork":
 		if s.AllowPrivateNetwork != nil {
 			return *s.AllowPrivateNetwork, true
+		}
+	case "blockPrivateNetwork":
+		if s.BlockPrivateNetwork != nil {
+			return *s.BlockPrivateNetwork, true
 		}
 	case "allowHTML":
 		if s.AllowHTML != nil {
@@ -407,8 +413,14 @@ func (e *Engine) applyEngineRuntimeSettings() {
 	if !allowPrivate && s.AllowPrivateNetwork != nil {
 		allowPrivate = *s.AllowPrivateNetwork
 	}
+	// blockPrivateNetwork：构造参数 true 优先；否则跟随 settings（默认 false：SSRF 防护默认关闭）
+	blockPrivate := e.baseBlockPrivateNetwork
+	if !blockPrivate && s.BlockPrivateNetwork != nil {
+		blockPrivate = *s.BlockPrivateNetwork
+	}
 	e.settingsMu.Lock()
 	e.allowPrivateNetwork = allowPrivate
+	e.blockPrivateNetwork = blockPrivate
 	e.settingsMu.Unlock()
 	maxConc := e.baseMaxConcurrent
 	if maxConc == 0 && s.MaxConcurrent != nil {
@@ -447,8 +459,10 @@ func (e *Engine) SettingsView() map[string]any {
 			}
 		}
 	}
+	blockPrivate := e.blockPrivateNetworkEnabled()
 	effective := map[string]any{
-		"allowPrivateNetwork": allowPrivate || os.Getenv(envAllowPrivateNetwork) == "1" || os.Getenv(envAllowPrivateNetwork) == "true",
+		"allowPrivateNetwork": allowPrivate || envTruthy(envAllowPrivateNetwork) || !blockPrivate,
+		"blockPrivateNetwork": blockPrivate,
 		"allowHTML":           s.AllowHTML != nil && *s.AllowHTML,
 		"maxConcurrent":       e.MaxConcurrent(),
 		"globalRate":          e.GlobalRate(),
@@ -514,6 +528,8 @@ func (e *Engine) SetSetting(key string, value any) error {
 		switch key {
 		case "allowPrivateNetwork":
 			next.AllowPrivateNetwork = &v
+		case "blockPrivateNetwork":
+			next.BlockPrivateNetwork = &v
 		case "allowHTML":
 			next.AllowHTML = &v
 		case "autoProxy":
@@ -569,6 +585,8 @@ func (e *Engine) UnsetSetting(key string) error {
 	switch key {
 	case "allowPrivateNetwork":
 		next.AllowPrivateNetwork = nil
+	case "blockPrivateNetwork":
+		next.BlockPrivateNetwork = nil
 	case "allowHTML":
 		next.AllowHTML = nil
 	case "maxConcurrent":
@@ -830,6 +848,16 @@ func (e *Engine) allowPrivateNetworkEnabled() bool {
 	e.settingsMu.RLock()
 	defer e.settingsMu.RUnlock()
 	return e.allowPrivateNetwork
+}
+
+// blockPrivateNetworkEnabled 返回是否启用 SSRF 防护（默认 false：默认允许内网/回环）。
+func (e *Engine) blockPrivateNetworkEnabled() bool {
+	if e == nil {
+		return false
+	}
+	e.settingsMu.RLock()
+	defer e.settingsMu.RUnlock()
+	return e.blockPrivateNetwork
 }
 
 // fsyncEnabled 返回完成时是否对最终文件执行 fsync（默认 true）。

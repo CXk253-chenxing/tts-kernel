@@ -89,7 +89,8 @@ func usage() {
   --post-script <脚本> 下载后执行脚本（.sh/.py/可执行文件，传文件路径为 argv[1]）
   --webhook <url>      完成后 POST JSON 通知（可重复）
   --allow-dir <目录>   目录白名单（可重复；serve/fetch；显式配置但全部为空/非法时启动失败）
-  --allow-private      允许访问内网/回环/链路本地地址（默认拒绝，防 SSRF）
+  --allow-private      启用 SSRF 防护时显式允许访问内网/回环/链路本地地址（默认 false；未启用防护时无需设置）
+  --block-private      启用 SSRF 防护：阻止访问内网/回环/链路本地/云元数据（默认 false：默认允许）
   --allow-html         允许下载返回 HTML 的页面（默认拒绝，避免把分享页当文件）`)
 }
 
@@ -201,7 +202,8 @@ func cmdFetch(args []string) int {
 	fs.Var(&extensionFlag, "extension", "extension manifest JSON (repeatable)")
 	fetchAllowDirs := mirrorFlag{}
 	fs.Var(&fetchAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
-	fetchAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
+	fetchAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
+	fetchBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
 	fetchAllowHTML := fs.Bool("allow-html", false, "allow downloading HTML responses as files")
 	// 允许 URL 写在选项前（Go flag 遇到首个非选项就停止解析，这里把首个位置参数挪到末尾）
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -249,7 +251,7 @@ func cmdFetch(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(prefixFlag), OverseasHosts: []string(overseasFlag),
-		AllowPrivateNetwork: *fetchAllowPrivate,
+		AllowPrivateNetwork: *fetchAllowPrivate, BlockPrivateNetwork: *fetchBlockPrivate,
 	}, emit)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -275,7 +277,7 @@ func cmdFetch(args []string) int {
 		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime, BTUpload: *btUpload,
 		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2), MaxBandwidth: *maxBW,
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
-		AllowPrivateNetwork: *fetchAllowPrivate, AllowHTML: *fetchAllowHTML,
+		AllowPrivateNetwork: *fetchAllowPrivate, BlockPrivateNetwork: *fetchBlockPrivate, AllowHTML: *fetchAllowHTML,
 		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
 		IncludePattern: strings.Join(includeFlag, ","), ExcludePattern: strings.Join(excludeFlag, ","),
 		FTPSInsecure: *ftpsInsecure, Trackers: []string(trackersFlag), TrackerSubscriptions: []string(trackerSubsFlag),
@@ -453,7 +455,8 @@ func cmdResolve(args []string) int {
 	ftpsInsecure := fs.Bool("ftps-insecure", false, "skip TLS verify for FTPS/FTPES")
 	resolveExt := mirrorFlag{}
 	fs.Var(&resolveExt, "extension", "extension manifest JSON (repeatable)")
-	resolveAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
+	resolveAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
+	resolveBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
 	}
@@ -468,14 +471,14 @@ func cmdResolve(args []string) int {
 	for _, msg := range loadExtensions([]string(resolveExt)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
-	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{AllowPrivateNetwork: *resolveAllowPrivate}, nil)
+	eng := engine.NewWithConfig(defaultStateDir(), engine.Config{AllowPrivateNetwork: *resolveAllowPrivate, BlockPrivateNetwork: *resolveBlockPrivate}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutMs)*time.Millisecond)
 	defer cancel()
 	items, err := eng.ResolveOnly(ctx, rawURL, engine.Options{
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
 		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
 		IncludePattern: strings.Join(includeFlag, ","), ExcludePattern: strings.Join(excludeFlag, ","),
-		FTPSInsecure: *ftpsInsecure, AllowPrivateNetwork: *resolveAllowPrivate,
+		FTPSInsecure: *ftpsInsecure, AllowPrivateNetwork: *resolveAllowPrivate, BlockPrivateNetwork: *resolveBlockPrivate,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "解析失败:", err)
@@ -587,7 +590,8 @@ func cmdServe(args []string) int {
 	fs.Var(&serveExtensions, "extension", "extension manifest JSON (repeatable)")
 	serveAllowDirs := mirrorFlag{}
 	fs.Var(&serveAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
-	serveAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
+	serveAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
+	serveBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -635,7 +639,7 @@ func cmdServe(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(servePrefixes), OverseasHosts: []string(serveOverseas),
-		AllowPrivateNetwork: *serveAllowPrivate,
+		AllowPrivateNetwork: *serveAllowPrivate, BlockPrivateNetwork: *serveBlockPrivate,
 	}, func(ev engine.Event) {
 		if h := rpcHubPtr.Load(); h != nil {
 			h.handleEvent(ev)
@@ -945,7 +949,7 @@ var optionsAllowedFields = map[string]bool{
 	"trackers": true, "trackerSubscriptions": true, "autoSeed": true, "seedOnly": true, "seedName": true,
 	"autoExtract": true, "extractDir": true, "extractDelete": true, "category": true, "autoClassify": true,
 	"postScript": true, "webhooks": true, "githubMirror": true, "githubMirrorAuto": true, "muxMode": true,
-	"allowPrivateNetwork": true, "allowHTML": true,
+	"allowPrivateNetwork": true, "blockPrivateNetwork": true, "allowHTML": true,
 }
 
 // ridOfRaw 从原始请求里取关联 id（rid）；缺失或类型不对返回空串。
@@ -1001,7 +1005,8 @@ func cmdRPC(args []string) int {
 	globalRate := fs.Int64("global-rate", 0, "global rate limit")
 	hostLimit := fs.Int("host-limit", 32, "per-host connection limit")
 	resume := fs.Bool("resume", false, "resume paused tasks on start")
-	rpcAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
+	rpcAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
+	rpcBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
 	rpcPrefixes := mirrorFlag{}
 	fs.Var(&rpcPrefixes, "mirror-prefix", "mirror prefix for autoMirror (repeatable)")
 	rpcOverseas := mirrorFlag{}
@@ -1014,7 +1019,7 @@ func cmdRPC(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(rpcPrefixes), OverseasHosts: []string(rpcOverseas),
-		AllowPrivateNetwork: *rpcAllowPrivate,
+		AllowPrivateNetwork: *rpcAllowPrivate, BlockPrivateNetwork: *rpcBlockPrivate,
 	}, func(ev engine.Event) {
 		if srv != nil {
 			srv.HandleEvent(ev)
@@ -1041,7 +1046,8 @@ func cmdDetect(args []string) int {
 	fs.Var(&headers, "header", "custom header k:v")
 	ua := fs.String("user-agent", "", "user agent")
 	stateDir := fs.String("state", defaultStateDir(), "state dir")
-	detectAllowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
+	detectAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
+	detectBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
 	}
@@ -1069,10 +1075,10 @@ func cmdDetect(args []string) int {
 		_ = enc.Encode(out)
 		return 0
 	}
-	eng := engine.NewWithConfig(*stateDir, engine.Config{AllowPrivateNetwork: *detectAllowPrivate}, nil)
+	eng := engine.NewWithConfig(*stateDir, engine.Config{AllowPrivateNetwork: *detectAllowPrivate, BlockPrivateNetwork: *detectBlockPrivate}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	opts := engine.Options{Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, AllowPrivateNetwork: *detectAllowPrivate}
+	opts := engine.Options{Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, AllowPrivateNetwork: *detectAllowPrivate, BlockPrivateNetwork: *detectBlockPrivate}
 	// ProbeURL 需要 task 的 Options/client，这里直接用 HTTP 探测路径（等价于 add 前的预检）。
 	info, err := eng.ProbeURLWithOptions(ctx, rawURL, opts)
 	if err != nil {

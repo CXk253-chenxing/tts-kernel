@@ -84,3 +84,41 @@ func TestCmdConfigCLI(t *testing.T) {
 		t.Fatalf("尾部 --state 未写入预期目录: err=%v raw=%s", err, raw)
 	}
 }
+
+// TestCmdConfigBlockPrivateNetwork：SSRF 防护开关默认关闭，可切换启用。
+func TestCmdConfigBlockPrivateNetwork(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) (int, map[string]any) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := os.Stdout
+		os.Stdout = w
+		code := cmdConfig(append([]string{"--state", dir}, args...))
+		_ = w.Close()
+		os.Stdout = old
+		raw, _ := io.ReadAll(r)
+		_ = r.Close()
+		var out map[string]any
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &out)
+		}
+		return code, out
+	}
+	code, out := run("get")
+	eff, _ := out["effective"].(map[string]any)
+	if code != 0 || eff["blockPrivateNetwork"] != false || eff["allowPrivateNetwork"] != true {
+		t.Fatalf("默认应为 SSRF 防护关闭（允许内网）: code=%d effective=%v", code, eff)
+	}
+	code, out = run("set", "blockPrivateNetwork", "true")
+	eff, _ = out["effective"].(map[string]any)
+	if code != 0 || eff["blockPrivateNetwork"] != true || eff["allowPrivateNetwork"] != false {
+		t.Fatalf("启用防护后应阻止内网: code=%d effective=%v", code, eff)
+	}
+	code, out = run("unset", "blockPrivateNetwork")
+	eff, _ = out["effective"].(map[string]any)
+	if code != 0 || eff["blockPrivateNetwork"] != false || eff["allowPrivateNetwork"] != true {
+		t.Fatalf("关闭防护后应恢复默认: code=%d effective=%v", code, eff)
+	}
+}

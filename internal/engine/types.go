@@ -93,9 +93,11 @@ type Options struct {
 	// DASH A/V 合并方式
 	MuxMode string `json:"muxMode,omitempty"` // auto（默认：内置纯 Go muxer → ffmpeg）| purego | ffmpeg | none
 
-	// AllowPrivateNetwork 允许访问内网/回环/链路本地地址（默认拒绝，防 SSRF；
+	// AllowPrivateNetwork 在启用 SSRF 防护时显式允许访问内网/回环/链路本地地址（默认 false；
 	// 回环源任务自己的子请求默认允许回环）。
 	AllowPrivateNetwork bool `json:"allowPrivateNetwork,omitempty"`
+	// BlockPrivateNetwork 启用 SSRF 防护：阻止访问内网/回环/链路本地/云元数据（默认 false：默认允许）。
+	BlockPrivateNetwork bool `json:"blockPrivateNetwork,omitempty"`
 	// AllowHTML 允许下载返回 text/html 的页面（默认：非 .html/.htm 的 HTML 响应会被拒绝，避免把分享页当文件）。
 	AllowHTML bool `json:"allowHTML,omitempty"`
 

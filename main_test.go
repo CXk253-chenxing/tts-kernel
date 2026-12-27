@@ -33,6 +33,9 @@ func TestValidateServeRequest(t *testing.T) {
 	if msg := validateServeRequest(map[string]json.RawMessage{"op": json.RawMessage(`"add"`), "options": json.RawMessage(`{"dir":"/tmp","connections":4}`)}); msg != "" {
 		t.Fatalf("valid options rejected: %s", msg)
 	}
+	if msg := validateServeRequest(map[string]json.RawMessage{"op": json.RawMessage(`"add"`), "options": json.RawMessage(`{"blockPrivateNetwork":true,"allowPrivateNetwork":false}`)}); msg != "" {
+		t.Fatalf("blockPrivateNetwork option rejected: %s", msg)
+	}
 }
 
 // TestServeLongOpsDoNotBlockOthers：add / resolve 是长操作，必须放到 goroutine 里，
