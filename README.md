@@ -125,7 +125,7 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
-本次发布验证（2026-12-29）：`go test -count=1 ./...` **151** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；8 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
+本次发布验证（2026-12-29）：`go test -count=1 ./...` **151** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；9 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
 
 ## 参考与致谢
 

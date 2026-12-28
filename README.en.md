@@ -135,7 +135,7 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
-Release verification (2026-12-29): `go test -count=1 ./...` passed **151** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 8 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
+Release verification (2026-12-29): `go test -count=1 ./...` passed **151** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 9 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
 
 ## Acknowledgements
 

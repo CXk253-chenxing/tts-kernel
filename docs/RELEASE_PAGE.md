@@ -88,16 +88,16 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 | `go test -count=1 ./...` | **151** 个测试全部通过（`tts-kernel` / `internal/aria2` / `internal/engine`） |
 | 全协议 e2e | **16/16**（HTTP / Metalink / HLS / DASH / FTP / SFTP / BT / Magnet × NDJSON + aria2 RPC） |
 | Rust 工具（插件仓库） | `cargo test --release` **7/7**；`cargo clippy --release` 0 warning |
-| 平台构建 | 8 个 `tts-kernel-*` 资产；`linux-arm64` / `android-arm64` 直接 `version` = 0.6.0，`linux-amd64` / `linux-386` 经 qemu = 0.6.0，darwin/windows 通过 `file` 类型校验 |
-| 附件校验 | `SHA256SUMS` 8/8 通过 |
+| 平台构建 | 9 个 `tts-kernel-*` 资产；`linux-arm64` / `android-arm64` / `android-amd64` 直接 `version` = 0.6.0，`linux-amd64` / `linux-386` 经 qemu = 0.6.0，darwin/windows 通过 `file` 类型校验 |
+| 附件校验 | `SHA256SUMS` 9/9 通过 |
 
 - 全协议 e2e 用构建出的二进制分别走 NDJSON 与 aria2 RPC；BT seeder 使用临时端口并等待分片落盘后再关闭。
 - 测试结果随环境变化；发布前以当前仓库输出为准。
-- 本次 Release 只上传上表 8 个 `tts-kernel-*` 资产与 `SHA256SUMS`，不再上传旧 `dsh-dl-*` 别名。
+- 本次 Release 只上传上表 9 个 `tts-kernel-*` 资产与 `SHA256SUMS`，不再上传旧 `dsh-dl-*` 别名。
 
 ## 附件
 
-- `tts-kernel-linux-{arm64,amd64,386}`、`tts-kernel-darwin-{arm64,amd64}`、`tts-kernel-windows-{amd64,386}.exe`、`tts-kernel-android-arm64`
+- `tts-kernel-linux-{arm64,amd64,386}`、`tts-kernel-darwin-{arm64,amd64}`、`tts-kernel-windows-{amd64,386}.exe`、`tts-kernel-android-{arm64,amd64}`
 - `SHA256SUMS` — 所有内核资产的 SHA-256
 
 ## 许可
