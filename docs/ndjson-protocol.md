@@ -34,6 +34,8 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | `pause` / `resume` / `cancel` / `retry` | `id` | `{"ev":"ok","op":…,"id":…}` |
 | `remove` | `id` | `{"ev":"ok","op":"remove","id":…}`；从内核彻底移除任务记录（进行中的先取消，**后台自动做种一并停止并关闭 torrent client**），只删记录与运行态，**不删磁盘文件** |
 | `limit` | `rate`（字节/秒，0=不限） | `{"ev":"ok","op":"limit","rate":…}` |
+| `getdir` | — | `{"ev":"dir","dir":"…","source":"flag|env|saved|platform|setdir"}`（当前默认下载目录） |
+| `setdir` | `dir`（空串清除设置并恢复平台默认） | `{"ev":"ok","op":"setdir","dir":"…","source":"…"}`；受 `--allow-dir` 白名单约束 |
 | `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors","relDir"}],"sharePage":false}`（只解析不下载；`relDir` 给出建议子目录；`sharePage=true` 表示这是网盘/视频分享页、当前没有解析出直链） |
 | `version` | 无 | `{"ev":"version","version":"0.6.0","api":2,"protocol":"ndjson","minPlugin":"0.6.0"}`（插件启动时握手检查版本/协议兼容性） |
 | `btstats` | 可选 `id`、`detail`（true 附 peer/分片明细） | `{"ev":"btstats","stats":[BTTaskInfo…]}`（不给 id 返回全部 BT 任务摘要） |

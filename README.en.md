@@ -55,10 +55,11 @@ tts-kernel resolve <url> [options]     # resolve only (yt-dlp / JS / command / F
 tts-kernel protocols                   # list protocol support
 tts-kernel extensions                  # list registered extensions (--extension loads manifests)
 tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]
+tts-kernel dir [dir]                   # show/set the default download directory (Android default: /storage/emulated/0/Download)
 tts-kernel version
 ```
 
-- **NDJSON `serve` ops**: `add`, `list`, `pause`, `resume`, `cancel`, `retry`, `remove`, `limit`, `resolve`, `version`, `btstats`, `extensions`, `register`, `unregister`, `rpc-start`, `rpc-status`, `rpc-stop`, `shutdown`; events `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`; receipts echo `rid` when provided.
+- **NDJSON `serve` ops**: `add`, `list`, `pause`, `resume`, `cancel`, `retry`, `remove`, `limit`, `resolve`, `getdir`, `setdir`, `version`, `btstats`, `extensions`, `register`, `unregister`, `rpc-start`, `rpc-status`, `rpc-stop`, `shutdown`; events `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`; receipts echo `rid` when provided.
 - **MCP tools**: `download`, `status`, `wait`, `control`, `probe`, `resolve`, `bt`, `verify`, `extensions`, `protocols`, `config`, `rpc`; aliases `chunk_download*`, `list`, `settings`, `aria2`.
 - **aria2 JSON-RPC**: `addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` etc.; default `127.0.0.1:6800/jsonrpc`.
 - **Config keys**: `allowPrivateNetwork`, `blockPrivateNetwork`, `allowHTML`, `maxConcurrent`, `globalRate`, `hostLimit`, `connections`, `minSegmentSize`, `httpMode`, `muxMode`, `proxy`, `autoProxy`, `resolver`, `jsRuntime`, `githubMirrorAuto`, `verifyResume`, `fsync`, `autoExtract`, `autoClassify`, `autoSeed`, `btUpload`, `ftpsInsecure`, `autoMirror`, `githubMirror`, `category`.
@@ -79,6 +80,29 @@ Android (CGO / bionic DNS; requires the Android NDK):
 ./scripts/build-android.sh --abi arm64-v8a --out tts-kernel-android-arm64
 ```
 
+`--abi armeabi-v7a|x86_64|x86` are also supported (`GOARCH=arm|amd64|386`; `x86_64` outputs `tts-kernel-android-amd64`).
+
+### Default download directory and how to change it
+
+- **Android default**: `/storage/emulated/0/Download/` (other platforms keep `.`).
+- Override the default download location (highest priority first):
+  1. Per-run flag: `tts-kernel fetch <url> --dir <dir>` or `tts-kernel serve --dir <dir>`
+  2. Environment variable: `TTS_DIR=<dir>` (legacy `DSH_DL_DIR` still accepted)
+  3. Persistent setting: `tts-kernel dir <dir>` (writes `<stateDir>/config.json`; override the config path with
+     `TTS_CONFIG=<file>`, legacy `DSH_DL_CONFIG` still accepted)
+     - `tts-kernel dir` — show the current default; `--json` outputs `{"dir":"...","source":"..."}`
+     - `tts-kernel dir --set <dir>` — same as `dir <dir>`
+     - `tts-kernel dir --reset` — clear the setting and restore the platform default
+  4. Platform default: Android → `/storage/emulated/0/Download/`; others → `.`
+- **Directory allow-list (for host plugins)**: `serve --allow-dir <dir>` (repeatable) constrains the `serve` default directory, `setdir`, and `add` calls that omit `options.dir` to those roots (both lexical and real paths). Without `--allow-dir`, standalone mode is unrestricted. The `dsh-chunk-download` plugin passes `--dir` / `--allow-dir` (`passAllowDir: false` disables the allow-dir flags).
+- **NDJSON `serve` interface**:
+  - `{"op":"getdir"}` → `{"ev":"dir","dir":"...","source":"..."}`
+  - `{"op":"setdir","dir":"/path"}` sets and persists the default directory for subsequent `add` calls that omit `options.dir`;
+    `{"op":"setdir","dir":""}` clears it and restores the platform default.
+- **Go library interface**: `engine.Config{DefaultDir: "..."}`, `eng.SetDefaultDir(dir)` / `eng.DefaultDir()`.
+- On Android, when `HOME` is unset or `/` (e.g. adb shell), the state/config directory falls back to
+  `/sdcard/.dsh/tts-kernel`; override it with `--state <dir>` or `TTS_CONFIG=<file>`.
+
 See [BUILDING.md](docs/BUILDING.md) for the layered build, platform matrix, and pitfalls.
 
 ## Prebuilt binaries (GitHub Releases)
@@ -93,6 +117,7 @@ Static `CGO_ENABLED=0` builds with `-trimpath -s -w`, except the Android build w
 | Windows amd64 | `tts-kernel-windows-amd64.exe` |
 | Windows 386 / x86 | `tts-kernel-windows-386.exe` |
 | Android arm64-v8a | `tts-kernel-android-arm64` |
+| Android x86_64 (`GOOS=android GOARCH=amd64`, CGO/bionic resolver; emulators / non-DSH ecosystems) | `tts-kernel-android-amd64` |
 
 Download URL pattern: `https://github.com/CXk253-chenxing/tts-kernel/releases/latest/download/tts-kernel-linux-amd64`.
 The `dsh-chunk-download` plugin automatically downloads and caches the matching binary under
@@ -110,7 +135,7 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
-Release verification (2026-12-29): `go test -count=1 ./...` passed **145** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 8 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
+Release verification (2026-12-29): `go test -count=1 ./...` passed **151** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 8 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
 
 ## Acknowledgements
 

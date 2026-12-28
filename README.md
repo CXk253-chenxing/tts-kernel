@@ -49,10 +49,11 @@ tts-kernel resolve <url> [选项]        # 只解析（yt-dlp / JS / 命令 / FT
 tts-kernel protocols                   # 列出协议支持状态
 tts-kernel extensions                  # 列出已注册扩展（--extension 加载清单）
 tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]
+tts-kernel dir [目录]                  # 查看/设置默认下载目录（Android 默认 /storage/emulated/0/Download）
 tts-kernel version
 ```
 
-- **NDJSON `serve` op**：`add`、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`；事件 `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`；请求带 `rid` 时回执回显。
+- **NDJSON `serve` op**：`add`、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`getdir`、`setdir`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`；事件 `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`；请求带 `rid` 时回执回显。
 - **MCP 工具**：`download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`、`protocols`、`config`、`rpc`；别名 `chunk_download*`、`list`、`settings`、`aria2`。
 - **aria2 JSON-RPC**：`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等；默认 `127.0.0.1:6800/jsonrpc`。
 - **配置 key**：`allowPrivateNetwork`、`blockPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
@@ -73,6 +74,27 @@ Android（CGO / bionic DNS；需要 Android NDK）：
 ./scripts/build-android.sh --abi arm64-v8a --out tts-kernel-android-arm64
 ```
 
+也支持 `--abi armeabi-v7a|x86_64|x86`（对应 `GOARCH=arm|amd64|386`；`x86_64` 输出 `tts-kernel-android-amd64`）。
+
+### 默认下载目录与修改接口
+
+- **Android 版默认下载目录**：`/storage/emulated/0/Download/`（其它平台仍为当前目录 `.`）。
+- 修改默认下载位置（优先级从高到低）：
+  1. 单次参数：`tts-kernel fetch <url> --dir <目录>`；`tts-kernel serve --dir <目录>`（之后未指定 `options.dir` 的任务都用它）
+  2. 环境变量：`TTS_DIR=<目录>`（兼容旧 `DSH_DL_DIR`）（fetch / serve 都生效）
+  3. 持久化配置：`tts-kernel dir <目录>`（写入 `<stateDir>/config.json`；可用 `TTS_CONFIG=<文件>` 指定配置路径（兼容旧 `DSH_DL_CONFIG`））
+     - `tts-kernel dir`：查看当前默认下载目录；`tts-kernel dir --json` 输出 `{"dir":"...","source":"..."}`
+     - `tts-kernel dir --set <目录>`：同上（等价于 `tts-kernel dir <目录>`）
+     - `tts-kernel dir --reset`：清除已保存的设置，恢复平台默认目录
+  4. 平台默认：Android → `/storage/emulated/0/Download/`；其它平台 → `.`
+- **目录白名单约束（供宿主插件调用）**：`serve --allow-dir <目录>`（可重复）会把 `serve` 的默认目录、`setdir` 以及未显式指定 `options.dir` 的 `add` 限制在这些目录内（词法路径与 realpath 都必须在白名单内）。不传 `--allow-dir` 时独立运行模式不受限。插件 `dsh-chunk-download` 会自动传入 `--dir` / `--allow-dir`（可用配置 `passAllowDir: false` 关闭 allow-dir）。
+- **NDJSON serve 接口**（供其他生态/宿主程序调用）：
+  - `{"op":"getdir"}` → `{"ev":"dir","dir":"...","source":"..."}`
+  - `{"op":"setdir","dir":"/path"}` → 设置并持久化默认下载目录，之后未带 `options.dir` 的 `add` 使用它；
+    `{"op":"setdir","dir":""}` 清除设置并恢复平台默认
+- **Go 库接口**：`engine.Config{DefaultDir: "..."}`；运行时可用 `eng.SetDefaultDir(dir)` / `eng.DefaultDir()`。
+- Android 上若 `HOME` 未设置或为 `/`（如 adb shell），状态/配置目录回退到 `/sdcard/.dsh/tts-kernel`。
+
 完整分层构建、平台矩阵、踩过的坑见 [BUILDING.md](docs/BUILDING.md)。
 
 ## 预编译二进制（GitHub Releases）
@@ -87,6 +109,7 @@ Android（CGO / bionic DNS；需要 Android NDK）：
 | Windows amd64 | `tts-kernel-windows-amd64.exe` |
 | Windows 386 / x86 | `tts-kernel-windows-386.exe` |
 | Android arm64-v8a | `tts-kernel-android-arm64` |
+| Android x86_64（`GOOS=android GOARCH=amd64`，CGO/bionic 解析器；供模拟器/非 DSH 生态使用） | `tts-kernel-android-amd64` |
 
 下载地址形如 `https://github.com/CXk253-chenxing/tts-kernel/releases/latest/download/tts-kernel-linux-amd64`。配套插件会自动下载并缓存到 `~/.dsh/chunk-download/bin/<platform>/tts-kernel`；也可手动放到 `PATH` 或配置 `kernel` / `TTS_KERNEL`。
 
@@ -102,7 +125,7 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
-本次发布验证（2026-12-29）：`go test -count=1 ./...` **145** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；8 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
+本次发布验证（2026-12-29）：`go test -count=1 ./...` **151** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；8 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
 
 ## 参考与致谢
 

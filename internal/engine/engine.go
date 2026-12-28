@@ -27,6 +27,7 @@ type Config struct {
 	MirrorPrefixes []string // AutoMirror 的镜像前缀（如 https://gh-proxy.com/）
 	OverseasHosts  []string // AutoProxy 模式下走代理的域名后缀（空 = DefaultOverseasHosts）
 	ED2KServers    []string // 默认 ED2K 服务器列表
+	DefaultDir     string   // 任务未指定 Dir 时的默认下载目录（空 = "."）
 	// AllowPrivateNetwork 允许访问内网/回环地址（默认 false）。
 	// 注意：SSRF 防护默认关闭（见 BlockPrivateNetwork）；本字段仅在启用防护时用于显式放行。
 	AllowPrivateNetwork bool
@@ -46,6 +47,7 @@ type Engine struct {
 	mirrorPrefixes      []string
 	overseasHosts       []string
 	ed2kServers         []string
+	defaultDir          string
 	btGlobal            *rate.Limiter
 	maxTasks            int // 任务总数上限（防解析展开/批量 add 打爆内存），默认 20000
 	allowPrivateNetwork bool
@@ -97,7 +99,7 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 	}
 	e := &Engine{tasks: map[string]*taskState{}, stateDir: stateDir, emit: emit,
 		maxConcurrent: cfg.MaxConcurrent, hostLimit: cfg.HostLimit, mirrorPrefixes: cfg.MirrorPrefixes,
-		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers,
+		overseasHosts: cfg.OverseasHosts, ed2kServers: cfg.ED2KServers, defaultDir: cfg.DefaultDir,
 		allowPrivateNetwork:     cfg.AllowPrivateNetwork,
 		baseAllowPrivateNetwork: cfg.AllowPrivateNetwork,
 		blockPrivateNetwork:     cfg.BlockPrivateNetwork,
@@ -131,6 +133,20 @@ func (e *Engine) HostLimit() int {
 	e.settingsMu.RLock()
 	defer e.settingsMu.RUnlock()
 	return e.hostLimit
+}
+
+// DefaultDir 返回任务未指定 Dir 时使用的默认下载目录。
+func (e *Engine) DefaultDir() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.defaultDir
+}
+
+// SetDefaultDir 修改任务未指定 Dir 时使用的默认下载目录（空 = 沿用 "."）。
+func (e *Engine) SetDefaultDir(dir string) {
+	e.mu.Lock()
+	e.defaultDir = dir
+	e.mu.Unlock()
 }
 
 // SetHostLimit 修改每主机连接上限（1~1024）；已存在的 per-host 信号量会被重置，
@@ -268,6 +284,9 @@ func (e *Engine) emitEvent(ev Event) {
 func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	if url == "" {
 		return nil, fmt.Errorf("empty url")
+	}
+	if opts.Dir == "" {
+		opts.Dir = e.DefaultDir()
 	}
 	opts = e.applyDefaultOptions(opts)
 	opts = normalizeOptions(opts)

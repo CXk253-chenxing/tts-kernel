@@ -39,6 +39,7 @@ tts-kernel resolve <url> [选项]        # 只解析（yt-dlp / JS / 命令 / FT
 tts-kernel protocols                   # 列出协议支持状态
 tts-kernel extensions                  # 列出已注册扩展（--extension 加载清单）
 tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]
+tts-kernel dir [目录]                  # 查看/设置默认下载目录（Android 默认 /storage/emulated/0/Download）
 tts-kernel version
 ```
 
@@ -46,7 +47,7 @@ tts-kernel version
 
 ### NDJSON `serve` op
 
-`add`、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`。
+`add`、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`getdir`、`setdir`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`。
 
 事件：`progress`、`state`、`added`、`ok`、`error`、`resolved`、`version`、`rpc`。回执在请求带 `rid` 时回显 `rid`。字段白名单与 options 白名单见 `docs/ndjson-protocol.md`。
 
@@ -84,7 +85,7 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 | 项目 | 结果 |
 | --- | --- |
 | `gofmt -l .` / `go vet ./...` | 通过（无输出 / 0 项） |
-| `go test -count=1 ./...` | **145** 个测试全部通过（`tts-kernel` / `internal/aria2` / `internal/engine`） |
+| `go test -count=1 ./...` | **151** 个测试全部通过（`tts-kernel` / `internal/aria2` / `internal/engine`） |
 | 全协议 e2e | **16/16**（HTTP / Metalink / HLS / DASH / FTP / SFTP / BT / Magnet × NDJSON + aria2 RPC） |
 | Rust 工具（插件仓库） | `cargo test --release` **7/7**；`cargo clippy --release` 0 warning |
 | 平台构建 | 8 个 `tts-kernel-*` 资产；`linux-arm64` / `android-arm64` 直接 `version` = 0.6.0，`linux-amd64` / `linux-386` 经 qemu = 0.6.0，darwin/windows 通过 `file` 类型校验 |

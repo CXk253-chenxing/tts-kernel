@@ -76,7 +76,7 @@
 
 ## 4. 第 2 层：入口与外部工具
 
-- **CLI**：`fetch`、`serve`、`rpc`、`mcp`、`detect`、`resolve`、`protocols`、`extensions`、`config`、`version`（见 [6](#6-接口与命令)）。
+- **CLI**：`fetch`、`serve`、`rpc`、`mcp`、`detect`、`resolve`、`protocols`、`extensions`、`config`、`dir`、`version`（见 [6](#6-接口与命令)）。
 - **NDJSON `serve`**：stdin 一行一条命令，stdout 一行一条事件；请求可带 `rid`，回执原样回显；长操作并发上限 8、任务上限 20000。
 - **MCP**：`mcp.go` 提供 JSON-RPC 2.0 over stdio（`initialize`/`tools/list`/`tools/call`），工具见 [6.3](#63-mcp-工具)。
 - **aria2 RPC**：`internal/aria2` 实现 HTTP `/jsonrpc`；可由 `tts-kernel rpc` 独立进程启动，也可由 MCP `rpc` 工具或 NDJSON `rpc-start`/`rpc-status`/`rpc-stop` 在运行中启停（`rpc_runtime.go`）。
@@ -152,7 +152,7 @@ DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 
 ### 6.2 NDJSON `serve` op
 
-`add`（`url`/`urls[]` + `options`）、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`。
+`add`（`url`/`urls[]` + `options`）、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`getdir`、`setdir`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`。
 
 事件：`progress`、`state`、`added`、`ok`、`error`、`resolved`、`version`、`rpc`。所有回执在请求带 `rid` 时回显 `rid`。字段白名单见 `docs/ndjson-protocol.md`。
 

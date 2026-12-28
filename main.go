@@ -40,10 +40,12 @@ func usage() {
   tts-kernel extensions              列出已注册扩展与功能（--extension 加载清单）
   tts-kernel config [--state DIR] <get|set|unset|toggle|reset> [key] [value]
                                       运行时开关/默认值（持久化到 stateDir/settings.json）
+  tts-kernel dir [目录]              查看/设置默认下载目录（Android 默认 /storage/emulated/0/Download）
   tts-kernel version
 
 选项：
-  --dir <目录>         下载目录（默认 .）
+  --dir <目录>         下载目录（默认：Android /storage/emulated/0/Download；其它平台 .）
+                       可用 tts-kernel dir <目录> 持久修改，或环境变量 TTS_DIR 覆盖
   --name <文件名>      指定文件名（默认按 Content-Disposition / URL 推断）
   --conn <n>           连接数（默认 16）
   --min-seg <字节>     最小分片（默认 512KiB）
@@ -114,6 +116,8 @@ func main() {
 		os.Exit(cmdDetect(os.Args[2:]))
 	case "resolve":
 		os.Exit(cmdResolve(os.Args[2:]))
+	case "dir":
+		os.Exit(cmdDir(os.Args[2:]))
 	case "__js-sandbox":
 		os.Exit(cmdJSSandbox(os.Args[2:]))
 	case "extensions":
@@ -130,7 +134,7 @@ func main() {
 
 func cmdFetch(args []string) int {
 	fs := flag.NewFlagSet("fetch", flag.ContinueOnError)
-	dir := fs.String("dir", ".", "download dir")
+	dir := fs.String("dir", defaultDownloadDir(), "download dir")
 	name := fs.String("name", "", "file name")
 	conns := fs.Int("conn", 16, "connections")
 	minSeg := fs.Int64("min-seg", 512<<10, "min segment size")
@@ -491,6 +495,13 @@ func cmdResolve(args []string) int {
 }
 
 func defaultStateDir() string {
+	if currentGOOS == "android" {
+		// Android 上 HOME 可能未设置或为 "/"（adb shell），此时回退到 /sdcard 下的隐藏目录。
+		if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+			return strings.TrimRight(home, "/") + "/.dsh/tts-kernel"
+		}
+		return "/sdcard/.dsh/tts-kernel"
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return "tts-kernel-state"
@@ -551,6 +562,7 @@ type rpcRequest struct {
 	URL     string          `json:"url,omitempty"`
 	URLs    []string        `json:"urls,omitempty"`
 	Rate    int64           `json:"rate,omitempty"`
+	Dir     string          `json:"dir,omitempty"`
 	Options *engine.Options `json:"options,omitempty"`
 	Detail  bool            `json:"detail,omitempty"` // btstats 等详情查询
 	// RID：请求关联 id（可选）。内核在对应回执里原样回显，客户端据此精确匹配回执，
@@ -586,6 +598,7 @@ func cmdServe(args []string) int {
 	fs.Var(&servePrefixes, "mirror-prefix", "mirror prefix for autoMirror (repeatable)")
 	serveOverseas := mirrorFlag{}
 	fs.Var(&serveOverseas, "overseas-host", "host suffix routed via proxy when autoProxy (repeatable)")
+	dir := fs.String("dir", defaultDownloadDir(), "default download dir for tasks without options.dir")
 	serveExtensions := mirrorFlag{}
 	fs.Var(&serveExtensions, "extension", "extension manifest JSON (repeatable)")
 	serveAllowDirs := mirrorFlag{}
@@ -602,6 +615,17 @@ func cmdServe(args []string) int {
 	if serveRootsErr != nil {
 		fmt.Fprintln(os.Stderr, "allow-dir 配置无效:", serveRootsErr)
 		return 2
+	}
+	dirFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "dir" {
+			dirFlagSet = true
+		}
+	})
+	serveDir := *dir
+	serveDirSource := "flag"
+	if !dirFlagSet {
+		serveDirSource = downloadDirSource(currentGOOS)
 	}
 
 	// 长操作（add/resolve/remove）并发上限：避免大量请求同时展开/解析打爆 goroutine 与内存
@@ -639,6 +663,7 @@ func cmdServe(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(servePrefixes), OverseasHosts: []string(serveOverseas),
+		DefaultDir:          serveDir,
 		AllowPrivateNetwork: *serveAllowPrivate, BlockPrivateNetwork: *serveBlockPrivate,
 	}, func(ev engine.Event) {
 		if h := rpcHubPtr.Load(); h != nil {
@@ -725,14 +750,12 @@ func cmdServe(args []string) int {
 					reply(map[string]any{"ev": "error", "message": "missing url"})
 					return
 				}
-				if len(serveAllowedRoots) > 0 {
-					if opts.Dir == "" {
-						opts.Dir = serveAllowedRoots[0]
-					}
-					if !withinAllowedDir(opts.Dir, serveAllowedRoots) {
-						reply(map[string]any{"ev": "error", "message": fmt.Sprintf("目录不在允许的 allow-dir 范围内: %s", opts.Dir)})
-						return
-					}
+				if strings.TrimSpace(opts.Dir) == "" {
+					opts.Dir = serveDir
+				}
+				if len(serveAllowedRoots) > 0 && !withinAllowedDir(opts.Dir, serveAllowedRoots) {
+					reply(map[string]any{"ev": "error", "message": fmt.Sprintf("目录不在允许的 allow-dir 范围内: %s", opts.Dir)})
+					return
 				}
 				// 协议约定：一次请求只回一行。批量部分失败时把失败信息并入同一条回执（failed/errors），
 				// 不能额外再写一行 error —— 插件按 FIFO 匹配回执，多出的行会被错配给后续请求。
@@ -912,6 +935,38 @@ func cmdServe(args []string) int {
 			} else {
 				reply(map[string]any{"ev": "error", "message": "没有这个扩展: " + req.Name})
 			}
+		case "getdir":
+			reply(map[string]any{"ev": "dir", "dir": serveDir, "source": serveDirSource})
+		case "setdir":
+			newDir := strings.TrimSpace(req.Dir)
+			if newDir == "" {
+				if err := clearSavedDir(); err != nil {
+					reply(map[string]any{"ev": "error", "message": "清除下载目录设置失败: " + err.Error()})
+					break
+				}
+				serveDir = defaultDownloadDir()
+				serveDirSource = downloadDirSource(currentGOOS)
+				eng.SetDefaultDir(serveDir)
+				reply(map[string]any{"ev": "ok", "op": "setdir", "dir": serveDir, "source": serveDirSource})
+				break
+			}
+			abs, err := prepareDownloadDir(newDir)
+			if err != nil {
+				reply(map[string]any{"ev": "error", "message": "设置下载目录失败: " + err.Error()})
+				break
+			}
+			if len(serveAllowedRoots) > 0 && !withinAllowedDir(abs, serveAllowedRoots) {
+				reply(map[string]any{"ev": "error", "message": fmt.Sprintf("目录不在允许的 allow-dir 范围内: %s", abs)})
+				break
+			}
+			if err := saveSavedDir(abs); err != nil {
+				reply(map[string]any{"ev": "error", "message": "保存下载目录设置失败: " + err.Error()})
+				break
+			}
+			serveDir = abs
+			serveDirSource = "setdir"
+			eng.SetDefaultDir(serveDir)
+			reply(map[string]any{"ev": "ok", "op": "setdir", "dir": serveDir, "source": serveDirSource})
 		case "shutdown":
 			reply(map[string]any{"ev": "ok", "op": "shutdown"})
 			return 0
@@ -927,7 +982,7 @@ func cmdServe(args []string) int {
 }
 
 // NDJSON 是控制面协议：只接受这些顶层字段；不承载二进制负载（下载文件内容 / 种子二进制 / 原始哈希字节）。
-var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "options": true, "detail": true, "rid": true, "extension": true, "feature": true, "name": true, "listen": true, "secret": true}
+var serveAllowedFields = map[string]bool{"op": true, "id": true, "url": true, "urls": true, "rate": true, "dir": true, "options": true, "detail": true, "rid": true, "extension": true, "feature": true, "name": true, "listen": true, "secret": true}
 
 var serveBinaryFields = map[string]bool{
 	"data": true, "content": true, "bytes": true, "torrent": true, "torrentBase64": true, "sha256Bytes": true,
