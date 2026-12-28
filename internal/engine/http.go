@@ -1822,7 +1822,9 @@ func (e *Engine) startProgressTicker(ts *taskState) func() {
 
 // finalizeFile 校验（可选）→ fsync → 关闭 → 原子改名。
 func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath, finalPath string) error {
-	// 自动分类目录（Category / AutoClassify）：在校验与改名前把目标文件归到分类子目录
+	// 自动分类目录（Category / AutoClassify）：在校验与改名前把目标文件归到分类子目录。
+	// 注意：真正的改名必须等 fh.Close() 之后再做——Windows 不允许重命名仍被打开的文件。
+	var movePartTo, movePartFinal string
 	if opts.Category != "" || opts.AutoClassify {
 		oldDir := filepath.Dir(finalPath)
 		dir := applyCategoryToDir(oldDir, opts, filepath.Base(finalPath))
@@ -1844,15 +1846,11 @@ func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath
 			ts.mu.Lock()
 			ts.task.Name = newName
 			ts.mu.Unlock()
-			newPart := filepath.Join(dir, newName+".part")
-			newFinal := filepath.Join(dir, newName)
-			if err := checkNoSymlink(newPart, newFinal); err != nil {
+			movePartTo = filepath.Join(dir, newName+".part")
+			movePartFinal = filepath.Join(dir, newName)
+			if err := checkNoSymlink(movePartTo, movePartFinal); err != nil {
 				return err
 			}
-			if err := os.Rename(partPath, newPart); err != nil {
-				return err
-			}
-			partPath, finalPath = newPart, newFinal
 		}
 	}
 	rawChecksum := strings.TrimSpace(opts.Checksum)
@@ -1879,6 +1877,12 @@ func (e *Engine) finalizeFile(ts *taskState, fh *os.File, opts Options, partPath
 	}
 	if err := fh.Close(); err != nil {
 		return err
+	}
+	if movePartTo != "" {
+		if err := os.Rename(partPath, movePartTo); err != nil {
+			return err
+		}
+		partPath, finalPath = movePartTo, movePartFinal
 	}
 	return os.Rename(partPath, finalPath)
 }
