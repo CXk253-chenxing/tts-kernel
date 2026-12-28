@@ -7,7 +7,7 @@
 
 > **文档入口**：[构建与接手](docs/BUILDING.md) · [发布页](docs/RELEASE_PAGE.md) · [MCP](docs/mcp.md) · [aria2 RPC](docs/aria2-rpc.md) · [NDJSON 协议](docs/ndjson-protocol.md) · [插件仓库](https://github.com/CXk253-chenxing/dsh-chunk-download)
 
-> **更名说明**：项目由 `dsh-dl-kernel` 更名为 **TTS Kernel**（仓库 `tts-kernel`，可执行文件 `tts-kernel`，资产 `tts-kernel-*`）；历史 Release 保留旧 `dsh-dl-*` 资产别名。
+> **更名说明**：项目由 `dsh-dl-kernel` 更名为 **TTS Kernel**（仓库 `tts-kernel`，可执行文件 `tts-kernel`，发布资产 `tts-kernel-*`）；v0.6.0 起新 Release 只使用 `tts-kernel-*`，历史 Release（v0.5.5 及之前）保留旧 `dsh-dl-*` 别名。Rust 工具 `dsh-dl-rs` 是独立工具名，保留不变。
 
 ## 功能
 
@@ -101,6 +101,8 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 # 可选：真实 ED2K 链接（未设置时 TestE2EED2K 跳过）
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
+
+本次发布验证（2026-12-29）：`go test -count=1 ./...` **145** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；8 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
 
 ## 参考与致谢
 

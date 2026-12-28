@@ -11,7 +11,9 @@
 > **Docs**: [Building & handover](docs/BUILDING.md) · [Release page](docs/RELEASE_PAGE.md) · [MCP](docs/mcp.md) · [aria2 RPC](docs/aria2-rpc.md) · [NDJSON protocol](docs/ndjson-protocol.md) · [Plugin repo](https://github.com/CXk253-chenxing/dsh-chunk-download)
 
 > **Rename notice**: the project was renamed from `dsh-dl-kernel` to **TTS Kernel** (repository `tts-kernel`,
-> executable `tts-kernel`, assets `tts-kernel-*`); historical releases keep the legacy `dsh-dl-*` asset aliases.
+> executable `tts-kernel`, release assets `tts-kernel-*`). New releases from v0.6.0 use only `tts-kernel-*`;
+> historical releases (v0.5.5 and earlier) keep the legacy `dsh-dl-*` aliases. The Rust helper is still named
+> `dsh-dl-rs`; it is a separate tool, not the kernel binary.
 
 ## Features
 
@@ -107,6 +109,8 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 # optional: real ED2K link (TestE2EED2K is skipped when unset)
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
+
+Release verification (2026-12-29): `go test -count=1 ./...` passed **145** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 8 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
 
 ## Acknowledgements
 

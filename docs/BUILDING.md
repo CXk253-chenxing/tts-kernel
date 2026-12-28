@@ -62,7 +62,7 @@
 - 版本号在 `main.go` 的 `kernelVersion`（`tts-kernel version` 输出）；插件 `lib/kernel.js` 的 `DEFAULT_KERNEL_VERSION` 默认 pin 同一版本。
 - NDJSON `version` 回执包含 `api` 与 `minPlugin`，插件据此做握手；改协议时同步 `KERNEL_NDJSON_API` 与插件兼容规则。
 - 模块名 `tts-kernel`，Go 版本要求见 `go.mod`（`go 1.26.12`）。
-- 发布资产命名：`tts-kernel-linux-{arm64,amd64,386}`、`tts-kernel-darwin-{arm64,amd64}`、`tts-kernel-windows-{amd64,386}.exe`、`tts-kernel-android-arm64`；插件 `kernelAssetName()` 映射。
+- 发布资产命名：`tts-kernel-linux-{arm64,amd64,386}`、`tts-kernel-darwin-{arm64,amd64}`、`tts-kernel-windows-{amd64,386}.exe`、`tts-kernel-android-arm64`；插件 `kernelAssetName()` 映射。v0.6.0 起新 Release 只上传 `tts-kernel-*`，不再上传旧 `dsh-dl-*` 别名；历史 Release 保留旧别名。Rust 工具 `dsh-dl-rs` 保留原名。
 
 ## 3. 第 1 层：引擎与协议
 

@@ -4,6 +4,12 @@
 
 > 本文档是发布页正文，可直接用于 GitHub Release。构建与接手见 [BUILDING.md](BUILDING.md)。
 
+## 命名
+
+- 仓库 / 可执行文件 / 发布资产：`tts-kernel` / `tts-kernel` / `tts-kernel-*`。
+- Rust 辅助工具 `dsh-dl-rs` 保留原名（不是内核二进制）。
+- **v0.6.0 起新 Release 只上传 `tts-kernel-*` 资产，不再上传旧 `dsh-dl-*` 别名**；v0.5.5 及之前的历史 Release 保留旧别名，旧插件仍可下载。
+
 ## 新功能
 
 - **MCP stdio 服务**：`tts-kernel mcp` 提供 MCP（JSON-RPC 2.0 over stdio），`initialize` / `tools/list` / `tools/call`；工具 `download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`、`protocols`、`config`、`rpc`；兼容 `chunk_download*` 别名及 `list`、`settings`、`aria2`。与插件使用的 NDJSON `serve` 相互独立。
@@ -65,20 +71,28 @@ tts-kernel version
 - **aria2 RPC**：回环 Origin、非回环 Host 无 secret 拒绝、JSONP 回调名校验、CORS 不再 `*`；MCP/NDJSON 非回环监听强制 secret。
 - **状态与持久化**：状态文件 0600；原子写；后处理完成前不算终态；`remove`/`saveState` 串行化避免任务复活。
 
-## 测试
+## 验证结果（2026-12-29，aarch64 Linux / Android proot）
 
 ```bash
 gofmt -l .
 go vet ./...
-go test -count=1 ./...
-# 可选：Rust 工具（mux/decrypt/checksum 路径测试）
 TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 ./...
 # 可选：真实 ED2K 链接（未设置时 TestE2EED2K 跳过）
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
+| 项目 | 结果 |
+| --- | --- |
+| `gofmt -l .` / `go vet ./...` | 通过（无输出 / 0 项） |
+| `go test -count=1 ./...` | **145** 个测试全部通过（`tts-kernel` / `internal/aria2` / `internal/engine`） |
+| 全协议 e2e | **16/16**（HTTP / Metalink / HLS / DASH / FTP / SFTP / BT / Magnet × NDJSON + aria2 RPC） |
+| Rust 工具（插件仓库） | `cargo test --release` **7/7**；`cargo clippy --release` 0 warning |
+| 平台构建 | 8 个 `tts-kernel-*` 资产；`linux-arm64` / `android-arm64` 直接 `version` = 0.6.0，`linux-amd64` / `linux-386` 经 qemu = 0.6.0，darwin/windows 通过 `file` 类型校验 |
+| 附件校验 | `SHA256SUMS` 8/8 通过 |
+
 - 全协议 e2e 用构建出的二进制分别走 NDJSON 与 aria2 RPC；BT seeder 使用临时端口并等待分片落盘后再关闭。
 - 测试结果随环境变化；发布前以当前仓库输出为准。
+- 本次 Release 只上传上表 8 个 `tts-kernel-*` 资产与 `SHA256SUMS`，不再上传旧 `dsh-dl-*` 别名。
 
 ## 附件
 
