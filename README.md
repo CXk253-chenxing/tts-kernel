@@ -30,7 +30,7 @@
 - **下载后处理**：解压/分类/脚本/webhook；任务新增 `extractedDir`/`postStatus`/`seeding`/`seedingDone`。
 - **DASH**：分片流式写盘、A/V 双轨并行、`muxMode` 按输入大小自动选择纯 Go/Rust 流式合并（失败回退另一条内置路径，最后 ffmpeg）。
 - **HLS**：分片流式落盘；AES-128 统一 Go 流式解密（128KiB 缓冲）；Rust `decrypt` 保留显式/测试使用。
-- **HTTP 高速路径**：256KiB 读缓冲、无锁令牌桶快路径、进度批量落账、主源/镜像并发探测、client/Transport 跨任务复用、H1/H2 小样本测速（仅 HTTPS 且 ≥32MiB 的文件；同一 host 结论缓存复用，小文件跳过测速；探测耗时单独记入 `probeMs`，不计入下载时间）、默认 16 连接 / 512KiB 分片。
+- **HTTP 高速路径**：256KiB 读缓冲、无锁令牌桶快路径、进度批量落账、主源/镜像并发探测、client/Transport 跨任务复用、H1/H2 小样本测速（冷缓存仅 HTTPS 且 ≥32MiB 的文件测速，同一 host 结论缓存 30 分钟复用，小文件有缓存结论时也复用；http→https 302 大文件按最终 HTTPS 地址测速；自动选择结果只写 `appliedHttpMode` 不持久化 `httpMode`；内核直接计时 `downloadMs` 为纯传输阶段耗时，`probeMs` 单列 HTTP 探测耗时，探测时间不计入下载时间）、默认 16 连接 / 512KiB 分片。
 - **安全加固**：SSRF（默认关闭，`blockPrivateNetwork` 启用）、HTML/分享页、`--allow-dir` fail-closed、SFTP 主机密钥、解压安全、跨主机敏感头剥离、aria2 RPC 加固、goja 子进程沙箱。
 - **NDJSON 交互加固**：`rid` 回显、一次一答、`remove` op、`version` op、字段/options 白名单、长操作并发上限、任务上限。
 - **协议与运行时**：FTP 目录树/FTPES、GitHub 镜像、扩展/功能注册通道、`config` 运行时开关。

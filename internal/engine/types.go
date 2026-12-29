@@ -151,10 +151,16 @@ type Task struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	StartedAt     *time.Time `json:"startedAt,omitempty"`
 	CompletedAt   *time.Time `json:"completedAt,omitempty"`
-	// ProbeMs：下载开始前的探测耗时（主源/镜像探测 + H1/H2 测速），单位毫秒。
-	// 不属于传输时间：总下载时间 = 完成时间 - 开始时间 - ProbeMs。
-	ProbeMs      int64  `json:"probeMs,omitempty"`
-	ExtractedDir string `json:"extractedDir,omitempty"` // 自动解压产物目录
+	// ProbeMs：最近一次运行中 HTTP 探测阶段（主源/镜像探测 + H1/H2 测速）的耗时，单位毫秒；
+	// 每次运行开始时清零，非 HTTP 协议为 0。
+	ProbeMs int64 `json:"probeMs,omitempty"`
+	// DownloadMs：最近一次运行的数据传输阶段耗时（毫秒），不含探测阶段、文件准备/续传校验、
+	// 排队/暂停间隔与后处理。直接用它衡量“下载耗时”，不要用 CompletedAt-StartedAt 推算。
+	DownloadMs int64 `json:"downloadMs,omitempty"`
+	// AppliedHTTPMode：最近一次运行实际选用的 HTTP 协议（"h1"/"h2"），仅展示用；
+	// 不写回 Options.HTTPMode，避免把自动测速结果持久化成显式选择、导致续传/重试永远不再自动选协议。
+	AppliedHTTPMode string `json:"appliedHttpMode,omitempty"`
+	ExtractedDir    string `json:"extractedDir,omitempty"` // 自动解压产物目录
 	// ExtractedOwned：解压目录是否为本次解压新建（false = 复用预先存在的目录）。
 	// 只有 owned 的目录才能在删除任务文件时整目录删除，避免误删用户原有文件。
 	ExtractedOwned bool   `json:"extractedOwned,omitempty"`

@@ -939,23 +939,38 @@ func cmdServe(args []string) int {
 		case "setdir":
 			newDir := strings.TrimSpace(req.Dir)
 			if newDir == "" {
+				// 重置为默认目录同样受白名单约束：先校验再修改 saved 配置与运行状态（不允许绕过白名单重置）
+				candidate := defaultDownloadDir()
+				if candAbs, aerr := filepath.Abs(candidate); aerr == nil {
+					if len(serveAllowedRoots) > 0 && !withinAllowedDir(candAbs, serveAllowedRoots) {
+						reply(map[string]any{"ev": "error", "message": fmt.Sprintf("默认目录不在允许的 allow-dir 范围内，未重置: %s", candAbs)})
+						break
+					}
+				}
 				if err := clearSavedDir(); err != nil {
 					reply(map[string]any{"ev": "error", "message": "清除下载目录设置失败: " + err.Error()})
 					break
 				}
-				serveDir = defaultDownloadDir()
+				serveDir = candidate
 				serveDirSource = downloadDirSource(currentGOOS)
 				eng.SetDefaultDir(serveDir)
 				reply(map[string]any{"ev": "ok", "op": "setdir", "dir": serveDir, "source": serveDirSource})
 				break
 			}
-			abs, err := prepareDownloadDir(newDir)
+			// 先做白名单真实路径校验（不创建目录），通过后再 prepareDownloadDir 建目录——
+			// 避免“目录在白名单外被拒绝，但磁盘上已经多出了新建目录”的副作用。
+			candAbs, err := filepath.Abs(expandTilde(newDir))
 			if err != nil {
 				reply(map[string]any{"ev": "error", "message": "设置下载目录失败: " + err.Error()})
 				break
 			}
-			if len(serveAllowedRoots) > 0 && !withinAllowedDir(abs, serveAllowedRoots) {
-				reply(map[string]any{"ev": "error", "message": fmt.Sprintf("目录不在允许的 allow-dir 范围内: %s", abs)})
+			if len(serveAllowedRoots) > 0 && !withinAllowedDir(candAbs, serveAllowedRoots) {
+				reply(map[string]any{"ev": "error", "message": fmt.Sprintf("目录不在允许的 allow-dir 范围内: %s", candAbs)})
+				break
+			}
+			abs, err := prepareDownloadDir(newDir)
+			if err != nil {
+				reply(map[string]any{"ev": "error", "message": "设置下载目录失败: " + err.Error()})
 				break
 			}
 			if err := saveSavedDir(abs); err != nil {
@@ -1069,10 +1084,17 @@ func cmdRPC(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if !rpcListenIsLoopback(*listen) && strings.TrimSpace(*secret) == "" {
-		fmt.Fprintf(os.Stderr, "rpc: 非回环监听 %s 必须提供 --secret（aria2 --rpc-secret 风格；空 secret 只允许回环监听）\n", *listen)
+	listenVal := strings.TrimSpace(*listen)
+	if listenVal == "" {
+		listenVal = "127.0.0.1:6800"
+	}
+	secretVal := strings.TrimSpace(*secret)
+	if !rpcListenIsLoopback(listenVal) && secretVal == "" {
+		fmt.Fprintf(os.Stderr, "rpc: 非回环监听 %s 必须提供 --secret（aria2 --rpc-secret 风格；空 secret 只允许回环监听）\n", listenVal)
 		return 2
 	}
+	*listen = listenVal
+	*secret = secretVal
 
 	var srv *aria2.Server
 	eng := engine.NewWithConfig(*stateDir, engine.Config{

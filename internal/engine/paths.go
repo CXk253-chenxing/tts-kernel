@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +138,10 @@ func RealPath(p string) (string, error) {
 	}
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		return filepath.Clean(real), nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// 只对“路径尚不存在”做祖先回退；符号链接环（ELOOP）、非目录组件等错误一律向上返回（fail-closed），
+		// 避免异常路径被当成普通词法路径在白名单内通过检查。
+		return "", err
 	}
 	// 逐级向上找最近的存在祖先，解析其真实路径后拼回不存在的尾部
 	cur := abs
@@ -149,6 +155,8 @@ func RealPath(p string) (string, error) {
 		cur = parent
 		if real, err := filepath.EvalSymlinks(cur); err == nil {
 			return filepath.Join(append([]string{real}, tail...)...), nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
 		}
 	}
 }

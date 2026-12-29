@@ -65,7 +65,7 @@ func joinRelParts(parts ...string) string {
 // ResolveHTTPRecursive 抓取 HTTP(S) 页面并递归收集同 host 下的文件链接。
 // 安全约束：响应体 ≤4MB、仅同 host（防爬爆/防 SSRF 扩散）、MaxDepth/MaxFiles 上限。
 func ResolveHTTPRecursive(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
-	rows, err := resolveHTTPRecursiveWithRel(ctx, rawURL, opts)
+	rows, err := resolveHTTPRecursiveWithRel(ctx, rawURL, opts, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func ResolveHTTPRecursive(ctx context.Context, rawURL string, opts Options) ([]R
 }
 
 // resolveHTTPRecursiveWithRel 与 ResolveHTTPRecursive 相同，但额外保留每个文件的相对子目录。
-func resolveHTTPRecursiveWithRel(ctx context.Context, rawURL string, opts Options) ([]httpTreeRow, error) {
+func resolveHTTPRecursiveWithRel(ctx context.Context, rawURL string, opts Options, eng *Engine) ([]httpTreeRow, error) {
 	u0, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, fmt.Errorf("HTTP URL 解析失败: %w", err)
@@ -94,8 +94,12 @@ func resolveHTTPRecursiveWithRel(ctx context.Context, rawURL string, opts Option
 		opts.originHost = u0.Host
 		opts.originScheme = strings.ToLower(u0.Scheme)
 	}
-	e := &Engine{}
-	client := e.clientFor(opts)
+	if eng == nil {
+		eng = &Engine{}
+	}
+	// 复用引擎的 clientFor（继承引擎级 blockPrivateNetwork/allowPrivateNetwork 与连接池缓存），
+	// 避免裸 Engine{} 在 serve --block-private 下递归抓取时丢失 SSRF 策略。
+	client := eng.clientFor(opts)
 
 	type pageJob struct {
 		u     *url.URL
@@ -230,7 +234,7 @@ func resolveHTTPRecursiveWithRel(ctx context.Context, rawURL string, opts Option
 // resolveRecursiveOnly 只解析递归/目录树（FTP 目录树、HTTP 同 host 递归），返回带 RelDir 的条目。
 // handled=false 表示这个 URL 不需要递归展开，调用方继续走解析器/直链逻辑。
 // 规则与 ExpandAdd 保持一致：FTP 以 "/" 结尾或 recursive=true 都按目录树展开；HTTP 仅 recursive=true。
-func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options) (items []ResolvedItem, handled bool, err error) {
+func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options, eng *Engine) (items []ResolvedItem, handled bool, err error) {
 	u, _ := url.Parse(strings.TrimSpace(rawURL))
 	if u == nil {
 		return nil, false, nil
@@ -242,7 +246,7 @@ func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options) (ite
 		if !opts.Recursive && !strings.HasSuffix(u.Path, "/") {
 			return nil, false, nil
 		}
-		entries, eerr := resolveFTPTreeEntries(ctx, rawURL, opts)
+		entries, eerr := resolveFTPTreeEntries(ctx, rawURL, opts, eng)
 		if eerr != nil {
 			return nil, true, eerr
 		}
@@ -253,7 +257,7 @@ func resolveRecursiveOnly(ctx context.Context, rawURL string, opts Options) (ite
 		if !opts.Recursive {
 			return nil, false, nil
 		}
-		r, rerr := resolveHTTPRecursiveWithRel(ctx, rawURL, opts)
+		r, rerr := resolveHTTPRecursiveWithRel(ctx, rawURL, opts, eng)
 		if rerr != nil {
 			return nil, true, rerr
 		}
@@ -302,7 +306,7 @@ func (e *Engine) ExpandAdd(ctx context.Context, rawURL string, opts Options) ([]
 			return e.AddResolved(ctx, rawURL, o)
 		}
 		if wantFTPExpand {
-			entries, err := resolveFTPTreeEntries(ctx, rawURL, o)
+			entries, err := resolveFTPTreeEntries(ctx, rawURL, o, e)
 			if err != nil {
 				return nil, err
 			}
@@ -341,7 +345,7 @@ func (e *Engine) ExpandAdd(ctx context.Context, rawURL string, opts Options) ([]
 			if opts.Resolver != "" && !strings.EqualFold(opts.Resolver, "none") && !strings.EqualFold(opts.Resolver, "auto") {
 				return e.AddResolved(ctx, rawURL, o)
 			}
-			rows, err := resolveHTTPRecursiveWithRel(ctx, rawURL, o)
+			rows, err := resolveHTTPRecursiveWithRel(ctx, rawURL, o, e)
 			if err != nil {
 				return nil, err
 			}

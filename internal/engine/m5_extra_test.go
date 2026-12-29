@@ -272,8 +272,11 @@ func TestHTTPAutoProtocolSelection(t *testing.T) {
 	if done.Status != StatusCompleted {
 		t.Fatalf("status=%s err=%s", done.Status, done.Error)
 	}
-	if done.Options.HTTPMode != "h2" {
-		t.Fatalf("expected auto-select h2, got %q", done.Options.HTTPMode)
+	if done.AppliedHTTPMode != "h2" {
+		t.Fatalf("expected auto-select h2, got applied=%q", done.AppliedHTTPMode)
+	}
+	if done.Options.HTTPMode != "" {
+		t.Fatalf("auto 选择不应写回持久化 Options.HTTPMode：%q", done.Options.HTTPMode)
 	}
 	got, _ := os.ReadFile(filepath.Join(dir, done.Name))
 	if !bytes.Equal(got, payload) {

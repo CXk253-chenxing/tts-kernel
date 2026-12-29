@@ -303,6 +303,15 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	if err := e.CheckAllowedDir(opts.Dir); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(opts.RelDir) != "" {
+		sub, serr := SafeSubDir(opts.Dir, opts.RelDir)
+		if serr != nil {
+			return nil, fmt.Errorf("relDir 不合法: %w", serr)
+		}
+		if cerr := e.CheckAllowedDir(sub); cerr != nil {
+			return nil, cerr
+		}
+	}
 	// 记录任务主 URL 的 host：后续子请求（镜像/分片/重定向）跨 host 时据此剥离敏感请求头。
 	// 必须写进任务 Options，下载各协议路径都会重新读取它（只在 download() 局部设置会漏给镜像）。
 	if u, err := neturl.Parse(url); err == nil && u.Host != "" {

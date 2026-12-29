@@ -202,18 +202,6 @@ func safeDialContext(allowPrivate, allowLoopback bool, proxyHost string) func(ct
 	}
 }
 
-// optionsAllowPrivateNetwork 在没有 *Engine 的独立路径（如 FTP 目录树解析）上按 Options + 环境变量
-// 判断 SSRF 放行，语义与 allowPrivateNetwork 一致：默认关闭 SSRF 防护（允许私网）。
-func optionsAllowPrivateNetwork(opts Options) bool {
-	if opts.AllowPrivateNetwork || envTruthy(envAllowPrivateNetwork) {
-		return true
-	}
-	if opts.BlockPrivateNetwork || envTruthy(envBlockPrivateNetwork) {
-		return false
-	}
-	return true
-}
-
 // ssrfAllowedIPs 在 SSRF 防护启用（allowPrivate=false）时解析并过滤目标主机，返回可拨号的 IP 列表；
 // allowPrivate=true 时返回 nil（不额外解析，调用方按原逻辑拨号）。FTP/FTPS/SFTP 等非 HTTP 协议用它
 // 获得与 HTTP 一致的私网/回环/元数据拦截。

@@ -164,7 +164,9 @@ func probeFTPDirKind(conn *ftp.ServerConn, remotePath string) (bool, []*ftp.Entr
 }
 
 // resolveFTPTreeEntries 实际执行 FTP 目录树遍历并保留每个文件的相对子目录。
-func resolveFTPTreeEntries(ctx context.Context, rawURL string, opts Options) ([]ftpTreeEntry, error) {
+// eng 为 nil 时按 opts/env 判断 SSRF（导出 ResolveFTPTree 独立调用）；非 nil 时继承引擎的
+// blockPrivateNetwork / allowPrivateNetwork（含 serve --block-private 等引擎级配置）。
+func resolveFTPTreeEntries(ctx context.Context, rawURL string, opts Options, eng *Engine) ([]ftpTreeEntry, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, fmt.Errorf("FTP URL 解析失败: %w", err)
@@ -176,7 +178,7 @@ func resolveFTPTreeEntries(ctx context.Context, rawURL string, opts Options) ([]
 	if u.Hostname() == "" {
 		return nil, fmt.Errorf("FTP URL 缺少主机名")
 	}
-	allowPrivate := optionsAllowPrivateNetwork(opts)
+	allowPrivate := allowPrivateNetwork(eng, opts)
 	conn, err := dialFTPTree(ctx, u, opts.FTPSInsecure, allowPrivate, allowPrivate || originLoopback(opts.originHost))
 	if err != nil {
 		return nil, fmt.Errorf("连接 FTP 失败: %w", err)
@@ -322,7 +324,7 @@ func resolveFTPTreeEntries(ctx context.Context, rawURL string, opts Options) ([]
 // 支持 user:pass 认证（保留在返回的 URL 中）、深度限制（默认 2 上限 5，遍历硬上限 10）、
 // 文件数上限（默认 200 上限 1000）与 IncludePattern / ExcludePattern 过滤。
 func ResolveFTPTree(ctx context.Context, rawURL string, opts Options) ([]ResolvedItem, error) {
-	entries, err := resolveFTPTreeEntries(ctx, rawURL, opts)
+	entries, err := resolveFTPTreeEntries(ctx, rawURL, opts, nil)
 	if err != nil {
 		return nil, err
 	}

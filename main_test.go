@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -431,5 +432,95 @@ func TestWithinAllowedDirRejectsSymlinkEscape(t *testing.T) {
 	}
 	if !withinAllowedDir(innerLink, roots) {
 		t.Fatalf("解析后位于白名单内的符号链接应允许")
+	}
+}
+
+// NDJSON setdir：白名单外路径必须拒绝且不在磁盘上提前创建目录；空 dir 重置默认目录也不能绕过白名单。
+func TestServeSetDirAllowDirSideEffects(t *testing.T) {
+	base := t.TempDir()
+	allowed := filepath.Join(base, "allowed")
+	outside := filepath.Join(base, "outside")
+	_ = os.MkdirAll(allowed, 0o755)
+	_ = os.MkdirAll(outside, 0o755)
+	t.Setenv("TTS_DIR", outside) // defaultDownloadDir() 指向白名单外
+	t.Setenv("TTS_CONFIG", filepath.Join(base, "cfg", "config.json"))
+	t.Setenv("TTS_ALLOW_PRIVATE_NETWORK", "")
+
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = inR, outW
+	defer func() { os.Stdin, os.Stdout = oldIn, oldOut }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cmdServe([]string{"--state", filepath.Join(base, "state"), "--dir", allowed, "--allow-dir", allowed})
+		_ = inR.Close()
+		_ = outW.Close()
+	}()
+	defer func() {
+		_, _ = inW.Write([]byte(`{"op":"shutdown","rid":"bye"}` + "\n"))
+		_ = inW.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+		_ = outR.Close()
+	}()
+
+	replies := make(chan map[string]any, 16)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			var m map[string]any
+			if json.Unmarshal(sc.Bytes(), &m) == nil {
+				replies <- m
+			}
+		}
+	}()
+	call := func(rid, line string) map[string]any {
+		t.Helper()
+		if _, err := inW.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case m := <-replies:
+				if m["rid"] == rid {
+					return m
+				}
+			case <-deadline:
+				t.Fatalf("等待 %s 回执超时", rid)
+			}
+		}
+	}
+
+	target := filepath.Join(outside, "should-not-exist", "sub")
+	m1 := call("s1", `{"op":"setdir","dir":`+strconv.Quote(target)+`,"rid":"s1"}`)
+	if m1["ev"] != "error" {
+		t.Fatalf("白名单外 setdir 应返回 error：%v", m1)
+	}
+	if _, serr := os.Stat(filepath.Join(outside, "should-not-exist")); !os.IsNotExist(serr) {
+		t.Fatalf("被拒绝的白名单外目录不应在磁盘上被创建：serr=%v", serr)
+	}
+	// 空 dir 重置默认目录（TTS_DIR=outside 在白名单外）也应被拒，不能悄悄改成白名单外
+	m2 := call("s2", `{"op":"setdir","dir":"","rid":"s2"}`)
+	if m2["ev"] != "error" {
+		t.Fatalf("默认目录在白名单外时 setdir 空值应拒绝：%v", m2)
+	}
+	// getdir 仍是启动时的 allowed
+	m3 := call("s3", `{"op":"getdir","rid":"s3"}`)
+	gotDir, _ := filepath.Abs(m3["dir"].(string))
+	wantDir, _ := filepath.Abs(allowed)
+	if gotDir != wantDir {
+		t.Fatalf("setdir 失败后默认目录不应改变：got %s want %s", gotDir, wantDir)
 	}
 }

@@ -8,8 +8,9 @@
 >
 > 默认只监听 `127.0.0.1:6800`；**所有入口**（独立 `tts-kernel rpc`、MCP/NDJSON 按需启停）在启动阶段强制要求：
 > 非回环监听必须提供 `secret`（fail-closed），空 secret 只允许回环监听。
-> 安全加固：只允许回环 `Origin`、配置 secret 后每个请求必须带 `token:<secret>`、JSONP 回调名校验且只允许真实回环连接
-> （`RemoteAddr`）、CORS 不再 `*`；**不再用客户端可伪造的 `Host` 头判断请求是否来自远程**。
+> 安全加固：只允许回环 `Origin`、配置 secret 后**每个请求必须带 `token:<secret>`**（鉴权不依赖 `Host`，伪造
+> `Host: 127.0.0.1` 也不能免 token）；未设 secret 的回环监听额外拒绝非回环 `Host` 与 `Sec-Fetch-Site: cross-site`
+> （防浏览器 DNS rebinding 经无 `Origin` 的 GET/JSONP 调用本地接口并跨域读响应）；JSONP 回调名校验、CORS 不放开。
 
 ## 启动
 

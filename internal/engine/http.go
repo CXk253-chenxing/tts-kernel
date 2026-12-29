@@ -295,6 +295,7 @@ var http1Transport = func() *http.Transport {
 
 type probeInfo struct {
 	Total           int64
+	FinalURL        string // 跟随重定向后的最终 URL（用于判断重定向后的协议是否为 HTTPS）
 	SupportsRange   bool
 	ETag            string
 	LastModified    string
@@ -381,10 +382,14 @@ func (e *Engine) probe(ctx context.Context, rawURL string, opts Options, client 
 	defer resp.Body.Close()
 	info := &probeInfo{
 		ETag:            resp.Header.Get("ETag"),
+		FinalURL:        "",
 		LastModified:    resp.Header.Get("Last-Modified"),
 		FileName:        filenameFromDisposition(resp.Header.Get("Content-Disposition")),
 		ContentType:     strings.TrimSpace(resp.Header.Get("Content-Type")),
 		ContentEncoding: strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))),
+	}
+	if resp.Request != nil && resp.Request.URL != nil {
+		info.FinalURL = resp.Request.URL.String()
 	}
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
@@ -823,10 +828,25 @@ func nameFromURL(rawURL string) string {
 // ---- main download flow ----
 
 func (e *Engine) download(ctx context.Context, ts *taskState) error {
-	probeStart := time.Now()
+	runStart := time.Now()
+	probeStart := runStart
+	probeDone := false
+	markProbeDone := func() {
+		if probeDone {
+			return
+		}
+		probeDone = true
+		ms := time.Since(probeStart).Milliseconds()
+		ts.mu.Lock()
+		ts.task.ProbeMs = ms
+		ts.mu.Unlock()
+	}
 	ts.mu.Lock()
 	t := ts.task
 	opts := t.Options
+	ts.task.ProbeMs = 0
+	ts.task.DownloadMs = 0
+	ts.task.AppliedHTTPMode = ""
 	ts.mu.Unlock()
 	// 写盘前再次按真实路径校验下载目录（防任务创建后目录被换成指向白名单外的符号链接）。
 	if err := e.CheckAllowedDir(t.Dir); err != nil {
@@ -842,20 +862,34 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	}
 
 	switch proto := DetectProtocol(t.URL); proto {
-	case ProtocolFTP, ProtocolFTPS:
-		return e.downloadFTP(ctx, ts, opts)
-	case ProtocolSFTP:
-		return e.downloadSFTP(ctx, ts, opts)
-	case ProtocolHLS:
-		return e.downloadHLS(ctx, ts, opts)
-	case ProtocolDASH:
-		return e.downloadDASH(ctx, ts, opts)
-	case ProtocolTorrent, ProtocolMagnet:
-		return e.downloadTorrent(ctx, ts, opts)
-	case ProtocolED2K:
-		return e.downloadED2K(ctx, ts, opts)
+	case ProtocolFTP, ProtocolFTPS, ProtocolSFTP, ProtocolHLS, ProtocolDASH, ProtocolTorrent, ProtocolMagnet, ProtocolED2K:
+		// 非 HTTP 协议没有 download() 的候选源探测/H1/H2 测速阶段（ProbeMs 记为 0）；
+		// 其下载耗时直接按本次运行整体耗时记录（内部 Stat/playlist 探测通常仅几十毫秒）。
+		probeDone = true
+		var derr error
+		switch proto {
+		case ProtocolFTP, ProtocolFTPS:
+			derr = e.downloadFTP(ctx, ts, opts)
+		case ProtocolSFTP:
+			derr = e.downloadSFTP(ctx, ts, opts)
+		case ProtocolHLS:
+			derr = e.downloadHLS(ctx, ts, opts)
+		case ProtocolDASH:
+			derr = e.downloadDASH(ctx, ts, opts)
+		case ProtocolTorrent, ProtocolMagnet:
+			derr = e.downloadTorrent(ctx, ts, opts)
+		case ProtocolED2K:
+			derr = e.downloadED2K(ctx, ts, opts)
+		}
+		if derr == nil {
+			ts.mu.Lock()
+			ts.task.DownloadMs = time.Since(runStart).Milliseconds()
+			ts.mu.Unlock()
+		}
+		return derr
 	}
 
+	defer markProbeDone() // HTTP 探测若中途失败提前 return，也记录本次探测已花费的时间，不留旧值
 	client := e.clientFor(opts)
 	ts.mu.Lock()
 	ts.client = client
@@ -1027,22 +1061,27 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 
 	// HTTP(S)：未显式指定协议时，用对端小样本测速在 HTTP/1.1 与 HTTP/2 之间自动选。
 	// 不同 CDN 的限速策略差异极大（例如 Aliyun 对 H1 限到 ~100KB/s、npmmirror 对 H2 限速）。
-	// 小文件直接跳过测速（见 http2ProbeMinSize）；同一 host 的结论会缓存复用（http2ProbeTTL）。
+	// 小文件冷缓存直接跳过测速（见 http2ProbeMinSize）；同一 host 的结论会缓存复用（http2ProbeTTL）。
+	// 测速目标优先用跟随重定向后的最终 URL（http://302→https:// 时也能真正测到 HTTPS 上的 H1/H2）。
+	probeURL := info.FinalURL
+	if probeURL == "" {
+		probeURL = ts.task.URL
+	}
 	if (proto == ProtocolHTTP || proto == ProtocolHTTPS) && (opts.HTTPMode == "" || strings.EqualFold(opts.HTTPMode, "auto")) && !opts.HTTP2 {
-		if chosen, ok := e.chooseHTTPMode(ctx, ts, opts, ts.task.Total); ok {
+		if chosen, ok := e.chooseHTTPMode(ctx, ts, opts, ts.task.Total, probeURL); ok {
+			// 只对本次运行生效：不改写 ts.task.Options.HTTPMode（持久化字段保持 ""/auto），
+			// 避免自动测速结果被固化成显式 httpMode 而永久绕过后续 TTL/协议重选。
 			opts.HTTPMode = chosen
 			client = e.clientFor(opts)
 			ts.mu.Lock()
 			ts.client = client
-			ts.task.Options.HTTPMode = chosen
+			ts.task.AppliedHTTPMode = chosen
 			ts.mu.Unlock()
 		}
 	}
-	// 探测阶段（主源/镜像探测 + H1/H2 测速）的耗时单独记录为 probeMs：
-	// 它不属于下载传输时间，调用方可据此计算「总下载时间 = 完成时间 - 开始时间 - probeMs」。
-	ts.mu.Lock()
-	ts.task.ProbeMs = time.Since(probeStart).Milliseconds()
-	ts.mu.Unlock()
+	// 探测阶段到此结束：之后的 MkdirAll / Truncate / validateResume 属于落盘准备，单独计入非传输开销，
+	// 真正传输耗时由 transferStart 起算。
+	markProbeDone()
 
 	if err := os.MkdirAll(t.Options.Dir, 0o755); err != nil {
 		return err
@@ -1062,6 +1101,7 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 		e.validateResume(ts, fh, opts)
 	}
 
+	transferStart := time.Now()
 	stopProgress := e.startProgressTicker(ts)
 	defer stopProgress()
 
@@ -1074,16 +1114,23 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	if dlErr != nil {
 		return dlErr
 	}
+	ts.mu.Lock()
+	ts.task.DownloadMs = time.Since(transferStart).Milliseconds()
+	ts.mu.Unlock()
 
 	return e.finalizeFile(ts, fh, opts, partPath, finalPath)
 }
 
-// chooseHTTPMode 决定 auto 模式下的 HTTP 协议（"h1"/"h2"）。返回 ok=false 表示跳过测速、沿用默认 H1：
-//   - 小文件（< http2ProbeMinSize）不测速：两次额外请求/握手对下载本身占比太高；
-//   - 非 HTTPS 不测速：Go 的 http.Transport 默认不启用 h2c，H2 探测必然失败；
-//   - 同一 host 的测速结论在 http2ProbeTTL 内复用，避免批量/顺序下载重复测速。
-func (e *Engine) chooseHTTPMode(ctx context.Context, ts *taskState, opts Options, total int64) (string, bool) {
-	u, uerr := url.Parse(ts.task.URL)
+// chooseHTTPMode 决定 auto 模式下的 HTTP 协议（"h1"/"h2"）。返回 ok=false 表示本轮沿用默认 H1
+// （不改写任务 HTTPMode）：
+//   - 最终 URL 不是 HTTPS 时不测速（Go 的 http.Transport 默认不启用 h2c，H2 探测必然失败）；
+//   - 小文件（< http2ProbeMinSize）仅在已有该 host 的缓存结论时复用，否则跳过测速；
+//   - 测速两路都失败（decided=false）返回 ok=false，不把回退 H1 当成有效测速结论。
+func (e *Engine) chooseHTTPMode(ctx context.Context, ts *taskState, opts Options, total int64, probeURL string) (string, bool) {
+	if probeURL == "" {
+		probeURL = ts.task.URL
+	}
+	u, uerr := url.Parse(probeURL)
 	if uerr != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
 		return "", false
 	}
@@ -1098,26 +1145,40 @@ func (e *Engine) chooseHTTPMode(ctx context.Context, ts *taskState, opts Options
 	}
 	e.h2PrefMu.Unlock()
 	if total < http2ProbeMinSize {
-		// 小文件：没有该 host 的缓存结论时直接跳过测速（默认 H1）
 		return "", false
 	}
-	useH2, decided := e.pickHTTP2(ctx, ts, opts, total)
-	if decided {
-		e.h2PrefMu.Lock()
-		if e.h2Prefs == nil {
-			e.h2Prefs = map[string]h2Pref{}
-		}
-		now := time.Now()
-		if len(e.h2Prefs) >= 256 {
-			for k, v := range e.h2Prefs {
-				if now.Sub(v.at) >= http2ProbeTTL {
-					delete(e.h2Prefs, k)
-				}
+	useH2, decided := e.pickHTTP2(ctx, ts, opts, total, probeURL)
+	if !decided {
+		return "", false
+	}
+	e.h2PrefMu.Lock()
+	if e.h2Prefs == nil {
+		e.h2Prefs = map[string]h2Pref{}
+	}
+	now := time.Now()
+	if len(e.h2Prefs) >= 256 {
+		for k, v := range e.h2Prefs {
+			if now.Sub(v.at) >= http2ProbeTTL {
+				delete(e.h2Prefs, k)
 			}
 		}
-		e.h2Prefs[key] = h2Pref{useH2: useH2, at: now}
-		e.h2PrefMu.Unlock()
 	}
+	// 若清理过期项后仍未封顶（256 项都未过期），淘汰最旧的一项，保证 map 大小严格不超过 256。
+	for len(e.h2Prefs) >= 256 {
+		oldestKey := ""
+		var oldestAt time.Time
+		for k, v := range e.h2Prefs {
+			if oldestKey == "" || v.at.Before(oldestAt) {
+				oldestKey, oldestAt = k, v.at
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(e.h2Prefs, oldestKey)
+	}
+	e.h2Prefs[key] = h2Pref{useH2: useH2, at: now}
+	e.h2PrefMu.Unlock()
 	if useH2 {
 		return "h2", true
 	}
@@ -1127,7 +1188,10 @@ func (e *Engine) chooseHTTPMode(ctx context.Context, ts *taskState, opts Options
 // pickHTTP2 用同一 URL 的最后一段小样本分别走 HTTP/1.1 与 HTTP/2 测速，决定下载用哪个协议。
 // 只有 H2 明显更快（>1.1x）才选 H2；两只都失败时回退 H1。第二个返回值表示本次是否真的拿到了结论
 // （至少一个协议测速成功），没有结论时调用方不应缓存。
-func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, total int64) (bool, bool) {
+func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, total int64, probeURL string) (bool, bool) {
+	if probeURL == "" {
+		probeURL = ts.task.URL
+	}
 	// 大文件用 128KiB 样本保证 H1/H2 差异判断稳定（探测只在 >= http2ProbeMinSize 时进行）。
 	sample := int64(128 << 10)
 	if total < 64<<20 {
@@ -1149,7 +1213,7 @@ func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, tot
 		c := e.clientFor(o)
 		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		req, rerr := http.NewRequestWithContext(rctx, http.MethodGet, ts.task.URL, nil)
+		req, rerr := http.NewRequestWithContext(rctx, http.MethodGet, probeURL, nil)
 		if rerr != nil {
 			return 0, false
 		}

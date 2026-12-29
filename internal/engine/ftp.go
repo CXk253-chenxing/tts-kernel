@@ -156,6 +156,14 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 		if serr != nil {
 			return serr
 		}
+		// RelDir 可由外部 Options.relDir 传入：除词法 SafeSubDir 外，再按真实路径校验白名单与符号链接链，
+		// 防止白名单内的子符号链接（allowed/rel -> /outside）把 FTP 落盘引到白名单之外。
+		if cerr := e.CheckAllowedDir(sub); cerr != nil {
+			return cerr
+		}
+		if cerr := checkNoSymlinkChain(dir, filepath.Join(sub, "x")); cerr != nil {
+			return cerr
+		}
 		if mkerr := os.MkdirAll(sub, 0o755); mkerr != nil {
 			return mkerr
 		}

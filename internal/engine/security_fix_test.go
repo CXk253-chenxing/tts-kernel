@@ -125,8 +125,11 @@ func TestSmallFileSkipsHTTP2Probe(t *testing.T) {
 	if done.Status != StatusCompleted {
 		t.Fatalf("status=%s err=%s", done.Status, done.Error)
 	}
-	if done.Options.HTTPMode != "" {
-		t.Fatalf("小文件不应写入测速结果，HTTPMode=%q", done.Options.HTTPMode)
+	if done.Options.HTTPMode != "" || done.AppliedHTTPMode != "" {
+		t.Fatalf("冷缓存小文件不应测速：HTTPMode=%q applied=%q", done.Options.HTTPMode, done.AppliedHTTPMode)
+	}
+	if done.DownloadMs <= 0 {
+		t.Fatalf("应记录 downloadMs 传输耗时：%d", done.DownloadMs)
 	}
 	if done.ProbeMs < 0 {
 		t.Fatalf("probeMs 不应为负：%d", done.ProbeMs)
@@ -172,10 +175,13 @@ func TestLargeFileProbesHTTP2AndRecordsProbeMs(t *testing.T) {
 	if done.Status != StatusCompleted {
 		t.Fatalf("status=%s err=%s", done.Status, done.Error)
 	}
-	if done.Options.HTTPMode != "h1" && done.Options.HTTPMode != "h2" {
-		t.Fatalf("大文件应写入测速结果，HTTPMode=%q", done.Options.HTTPMode)
+	if done.AppliedHTTPMode != "h1" && done.AppliedHTTPMode != "h2" {
+		t.Fatalf("大文件应记录本次选用协议，appliedHttpMode=%q", done.AppliedHTTPMode)
 	}
-	if done.ProbeMs <= 0 {
-		t.Fatalf("probeMs 应记录探测耗时：%d", done.ProbeMs)
+	if done.Options.HTTPMode != "" {
+		t.Fatalf("测速结果不应写回 Options.HTTPMode：%q", done.Options.HTTPMode)
+	}
+	if done.ProbeMs <= 0 || done.DownloadMs <= 0 {
+		t.Fatalf("应记录 probeMs 与 downloadMs：probe=%d download=%d", done.ProbeMs, done.DownloadMs)
 	}
 }

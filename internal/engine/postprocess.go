@@ -641,10 +641,23 @@ type postSSRFPolicy struct {
 	allowLoopback bool
 }
 
-// defaultPostSSRFPolicy 用于没有 *Engine 上下文的独立调用：按环境变量判断（默认关闭 SSRF 防护）。
+// postPolicyForOptions 按任务 Options + 环境变量计算后处理（webhook / 脚本 URL）的 SSRF 策略。
+// 注意：webhook 是用户指定的回调地址，其 allowLoopback 仅在 allowPrivate=true 时为 true——
+// 下载源是回环并不足以给 webhook 放行任意本地端口。
+func postPolicyForOptions(opts Options) postSSRFPolicy {
+	allowPrivate := true
+	switch {
+	case opts.AllowPrivateNetwork || envTruthy(envAllowPrivateNetwork):
+		allowPrivate = true
+	case opts.BlockPrivateNetwork || envTruthy(envBlockPrivateNetwork):
+		allowPrivate = false
+	}
+	return postSSRFPolicy{allowPrivate: allowPrivate, allowLoopback: allowPrivate}
+}
+
+// defaultPostSSRFPolicy 用于没有任务 Options 的独立调用（如裸 SendWebhooks）：按环境变量判断。
 func defaultPostSSRFPolicy() postSSRFPolicy {
-	allow := !envTruthy(envBlockPrivateNetwork) || envTruthy(envAllowPrivateNetwork)
-	return postSSRFPolicy{allowPrivate: allow, allowLoopback: allow}
+	return postPolicyForOptions(Options{})
 }
 
 // RunPostScript 执行下载后脚本（或当 script 为 http(s) URL 时发送 webhook POST）。
@@ -773,10 +786,17 @@ func sendWebhooks(ctx context.Context, urls []string, payload map[string]any, po
 	if err != nil {
 		return 0, fmt.Errorf("序列化 webhook payload 失败: %w", err)
 	}
+	// 基于 DefaultTransport.Clone：保留 ProxyFromEnvironment、TLSHandshakeTimeout、HTTP/2 协商与
+	// IdleConnTimeout 默认值；SSRF 防护启用时替换为带过滤的 DialContext。结束后主动 CloseIdleConnections，
+	// 避免每次回调新建 Transport 却永不回收 keep-alive 连接与读写 goroutine（fd/goroutine 泄漏）。
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if !pol.allowPrivate {
+		tr.DialContext = safeDialContext(pol.allowPrivate, pol.allowLoopback, "")
+	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: webhookTimeout,
-		// SSRF 防护启用时使用带过滤的拨号器（与 HTTP 下载一致，按解析后的 IP 拦截 DNS 重绑定）。
-		Transport: &http.Transport{DialContext: safeDialContext(pol.allowPrivate, pol.allowLoopback, "")},
+		Timeout:   webhookTimeout,
+		Transport: tr,
 		// 禁止跟随重定向到非 http(s) 或携带额外信息；限制最多 5 次
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return webhookRedirectCheck(req, via, pol)
@@ -844,14 +864,18 @@ func sendWebhooks(ctx context.Context, urls []string, payload map[string]any, po
 // 调用方应将 err 与 status 记入 task.PostStatus / task.ExtractedDir，可自行决定是否把任务
 // 标记为 failed（Lead 当前在 engine.run 中标记 failed，但不会删除已落盘文件）。
 func RunPostProcess(ctx context.Context, task *Task) (extractedDir string, status string, err error) {
-	return runPostProcess(ctx, task, defaultPostSSRFPolicy())
+	if task == nil {
+		return runPostProcess(ctx, nil, defaultPostSSRFPolicy())
+	}
+	// 与引擎内部一致：尊重 task.Options.BlockPrivateNetwork / AllowPrivateNetwork
+	return runPostProcess(ctx, task, postPolicyForOptions(task.Options))
 }
 
 // runPostProcess 用引擎当前的 SSRF 策略执行后处理：webhook / 脚本 URL 与 HTTP 下载共用同一策略，
 // 开启 blockPrivateNetwork 时同样拦截内网/回环/元数据地址（含重定向目标）。
 func (e *Engine) runPostProcess(ctx context.Context, task *Task) (string, string, error) {
 	allowPrivate := allowPrivateNetwork(e, task.Options)
-	return runPostProcess(ctx, task, postSSRFPolicy{allowPrivate: allowPrivate, allowLoopback: allowPrivate || originLoopback(task.Options.originHost)})
+	return runPostProcess(ctx, task, postSSRFPolicy{allowPrivate: allowPrivate, allowLoopback: allowPrivate})
 }
 
 // runPostProcess 是 RunPostProcess 的内部实现；pol 为 webhook/脚本 URL 的 SSRF 策略。

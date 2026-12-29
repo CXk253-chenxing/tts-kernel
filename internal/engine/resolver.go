@@ -776,7 +776,7 @@ func (e *Engine) ResolveOnly(ctx context.Context, rawURL string, opts Options) (
 	// 递归 / 目录树：与 ExpandAdd 用同一套展开规则，保证「只解析」与「解析并下载」结果一致。
 	// （显式指定 resolver 时仍走解析器，保持与 ExpandAdd 的优先级一致。）
 	if !explicitResolver {
-		if items, handled, err := resolveRecursiveOnly(ctx, rawURL, opts); handled {
+		if items, handled, err := resolveRecursiveOnly(ctx, rawURL, opts, e); handled {
 			return items, err
 		}
 	}

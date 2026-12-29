@@ -133,3 +133,55 @@ func TestHTTP10WithoutHostStillRequiresToken(t *testing.T) {
 		t.Fatalf("无 Host 且无 token 应返回 Unauthorized：%s", string(data))
 	}
 }
+
+// 未设 secret 的回环监听：非回环 Host（模拟浏览器 DNS rebinding）和 Sec-Fetch-Site: cross-site 必须拒绝，
+// 防止无 Origin 的 GET/JSONP（<script src>）跨域执行并读取 addUri 等调用结果。
+func TestSecretlessLoopbackRejectsDNSRebindingHost(t *testing.T) {
+	eng := engine.NewWithConfig(t.TempDir(), engine.Config{}, nil)
+	srv := NewServer(eng, Config{Secret: "", StateDir: t.TempDir()})
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	// 1) GET + JSONP，无 Origin，Host 为 evil.example（模拟 DNS rebinding 把 evil.example 指向 127.0.0.1）
+	req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/jsonrpc?method=aria2.getVersion&jsoncallback=leak", nil)
+	req.Host = "evil.example"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || strings.Contains(string(body), "leak(") {
+		t.Fatalf("无 secret 时非回环 Host 的 JSONP 请求应返回 403，got status=%d body=%s", resp.StatusCode, string(body))
+	}
+
+	// 2) GET 无 Origin + 非回环 Host 调 addUri 也必须 403 且不创建任务
+	before := len(eng.ListViews())
+	req2, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/jsonrpc?method=aria2.addUri&params=%5B%5B%22http%3A%2F%2F127.0.0.1%3A1%2Fa%22%5D%5D", nil)
+	req2.Host = "evil.example"
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden || len(eng.ListViews()) != before {
+		t.Fatalf("DNS rebinding addUri 应被 403 拦截且不建任务：status=%d tasks=%d", resp2.StatusCode, len(eng.ListViews()))
+	}
+
+	// 3) Sec-Fetch-Site: cross-site 即使有 secret 也拒绝
+	srvSec := NewServer(eng, Config{Secret: "s3cret", StateDir: t.TempDir()})
+	httpSrvSec := httptest.NewServer(srvSec.Handler())
+	defer httpSrvSec.Close()
+	req3, _ := http.NewRequest(http.MethodPost, httpSrvSec.URL+"/jsonrpc", strings.NewReader(`{"jsonrpc":"2.0","id":"1","method":"aria2.getVersion"}`))
+	req3.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp3.Body)
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site 请求应 403，got %d", resp3.StatusCode)
+	}
+}

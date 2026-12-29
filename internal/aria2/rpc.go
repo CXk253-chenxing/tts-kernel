@@ -7,8 +7,9 @@
 //
 // 默认监听 127.0.0.1:6800（路径 /jsonrpc）；所有入口（独立 rpc 进程、MCP/NDJSON 按需启停）都在启动阶段
 // 强制要求：非回环监听必须配置 secret（fail-closed），拒绝“无鉴权的控制面暴露到局域网/公网”。
-// 安全加固：只允许回环 Origin、非回环监听必须有 secret 且请求必须带 token、JSONP 回调名校验并只允许回环连接、
-// CORS 不再 *；不再用客户端可控的 Host 头判断请求是否来自远程。
+// 安全加固：只允许回环 Origin、非回环监听必须有 secret 且每个请求必须带 token（Host 头永远不能让请求
+// 跳过 token 校验，也不用来判断连接来源）、JSONP 回调名校验，以及未设 secret 的回环监听对非回环 Host /
+// Sec-Fetch-Site: cross-site 的拦截（专门防浏览器 DNS rebinding 借无 Origin 的 GET/JSONP 打本地控制面）。
 package aria2
 
 import (
@@ -178,7 +179,7 @@ func listenerIsLoopback(ln net.Listener) bool {
 // ServeRejectsNonLoopbackWithoutSecret 在 Serve 之前做 fail-closed 校验：
 // 非回环监听 + 空 secret 直接拒绝（返回可读错误），避免无鉴权的下载控制面暴露到网络。
 func (s *Server) validateListener(ln net.Listener) error {
-	if strings.TrimSpace(s.cfg.Secret) == "" && !listenerIsLoopback(ln) {
+	if s.cfg.Secret == "" && !listenerIsLoopback(ln) {
 		return fmt.Errorf("aria2 rpc: 非回环监听 %s 必须配置 secret（--rpc-secret 风格；空 secret 只允许回环监听）", ln.Addr().String())
 	}
 	return nil
@@ -197,6 +198,19 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+	// 未配置 secret（通常为本机回环监听）时，拒绝非回环 Host 与浏览器跨站请求：
+	// 这是针对 DNS rebinding 的防护——恶意页面通过把 evil.example 解析到 127.0.0.1，可在不携带 Origin 的
+	// GET/JSONP（<script src>）下调用 addUri/remove/shutdown 并跨域读响应。Host 检查在这里只用于拦截
+	// 非本机域名访问无鉴权端点，绝不用来放行或跳过 token 校验（下方 dispatch 仅按 Secret 鉴权）。
+	// 配置 secret 后鉴权完全依赖 token，与 Host 无关（伪造 Host: 127.0.0.1 也不能免 token）。
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		http.Error(w, "forbidden: cross-site request requires --rpc-secret", http.StatusForbidden)
+		return
+	}
+	if s.cfg.Secret == "" && r.Host != "" && !isLoopbackHostport(r.Host) {
+		http.Error(w, "forbidden: non-loopback Host requires --rpc-secret", http.StatusForbidden)
+		return
+	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return

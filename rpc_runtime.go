@@ -54,12 +54,21 @@ func (h *rpcHub) handleEvent(ev engine.Event) {
 }
 
 func rpcListenIsLoopback(listen string) bool {
+	listen = strings.TrimSpace(listen)
+	if listen == "" {
+		listen = "127.0.0.1:6800"
+	}
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
 		return false
 	}
+	host = strings.TrimSpace(host)
 	if strings.EqualFold(host, "localhost") {
 		return true
+	}
+	// IPv6 地址可带 zone（如 [::1%lo]:6800），ParseIP 前去掉 %zone 部分
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
