@@ -4,7 +4,7 @@
 
 > **Tread The Sky** — a multi-protocol download kernel written in Go
 > (single binary; sidecar / NDJSON over stdio / MCP stdio / aria2 JSON-RPC compatible layer).
-> Current version: **v0.6.0** (pairs with plugin 0.6.0+). Powers the
+> Current version: **v0.6.1** (pairs with plugin 0.6.1+). Powers the
 > [dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download) plugin, and can also be used as a
 > standalone CLI or by other ecosystems.
 
@@ -28,20 +28,12 @@
 - **Security**: SSRF guard (**off by default**; enable with `blockPrivateNetwork` / `--block-private` to block private/loopback/link-local/cloud-metadata targets, then `allowPrivateNetwork` / `--allow-private` opts back in; covers HTTP redirects, HLS/DASH segments, Metalink mirrors, FTP/FTPS/SFTP targets and Webhook callbacks + redirects), HTML/share-page rejection, filename/path sanitizing, fail-closed allow-lists checked on **real paths** (resolving symlinks of the target dir and all existing parents), symlink rejection, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening (non-loopback listeners require a secret; the Host header is no longer used for access control). With a proxy the final target is resolved by the proxy, so local SSRF checks cannot guarantee what the proxy resolves; only use trusted proxies in strict mode.
 - **Entry points**: CLI, NDJSON `serve`, MCP stdio, aria2 JSON-RPC compatible layer; MCP/NDJSON can start/stop aria2 endpoints on demand.
 
-## New in v0.6.0
+## New in v0.6.1
 
-- **MCP stdio server**: `tts-kernel mcp` (JSON-RPC 2.0 over stdio; `initialize`/`tools/list`/`tools/call`); tools `download`, `status`, `wait`, `control`, `probe`, `resolve`, `bt`, `verify`, `extensions`, `protocols`, `config`, `rpc`; `chunk_download*` aliases. Independent from the plugin's NDJSON `serve` channel.
-- **aria2 JSON-RPC on demand**: MCP `rpc` tool and NDJSON `rpc-start`/`rpc-status`/`rpc-stop` start/stop an aria2-compatible endpoint at runtime (default `127.0.0.1:6800`, `listen` supports `:0`); non-loopback listeners require `secret` (fail-closed) and receipts only return `secretSet`; endpoints share the process engine and tasks; the standalone `tts-kernel rpc` subcommand remains available.
-- **Resolver**: `resolver` + `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`; JS defaults to the goja sandbox; `tts-kernel resolve` and NDJSON `resolve` parse without downloading.
-- **Post-processing**: extraction/category/scripts/webhooks; tasks gain `extractedDir`/`postStatus`/`seeding`/`seedingDone`.
-- **DASH**: segments stream to disk, A/V tracks download in parallel, `muxMode` picks pure Go or Rust streaming by input size (fallback to the other built-in path, then ffmpeg).
-- **HLS**: segments stream to disk; AES-128 uses Go streaming decryption (128KiB buffer); Rust `decrypt` is kept for explicit/test use.
-- **HTTP fast path**: 256KiB read buffers, lock-free token-bucket fast path, batched progress, concurrent primary/mirror probes, cross-task client/transport reuse, H1/H2 small-sample speed test (cold-cache probes only for HTTPS files >= 32MiB, per-host result cached for 30 minutes and reused even by small files; http->https 302 large files probe the final HTTPS URL; the auto choice is written to `appliedHttpMode`, never persisted into `httpMode`; the kernel times the pure transfer phase directly as `downloadMs` and records HTTP probe time separately as `probeMs`, so probe time is excluded from download time), default 16 connections / 512KiB segments.
-- **Security hardening**: SSRF (off by default; enable with `blockPrivateNetwork`), HTML/share-page rejection, fail-closed `--allow-dir`, SFTP host key verification, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening, goja subprocess sandbox.
-- **NDJSON hardening**: `rid` echo, one reply per request, `remove` op, `version` op, field/options allow-lists, long-operation concurrency cap, task cap.
-- **Protocols & runtime**: FTP directory trees/FTPES, GitHub mirrors, extension/feature registry, `config` runtime switches.
-
-See the [release page](docs/RELEASE_PAGE.md) for details.
+- **Probing & timing**: the H1/H2 auto speed test runs only for HTTPS files >= 32MiB with a cold cache; per-host results are cached for 30 minutes (max 256 entries) and reused by small files, which skip probing; http->https 302 large files probe the final redirected URL; the auto choice is written only to `appliedHttpMode` and never persisted into `httpMode`; when both probes fail the run skips the choice instead of freezing the H1 fallback; timing is split into `probeMs` (HTTP probe/speed test) and `downloadMs` (pure transfer phase timed directly by the kernel), both reset on every run and zeroed for non-HTTP protocols.
+- **Security**: the subdirectory built from `relDir` is checked against the real-path allow-list and symlink-chain check before `add` and before any FTP write (closing the `--allow-dir` bypass); FTP directory-tree and HTTP recursive resolvers inherit the engine-level SSRF settings; `RunPostProcess` honours the task's `blockPrivateNetwork`; the Webhook transport clones `DefaultTransport` (keeping environment proxies) and closes idle connections afterwards, with `allowLoopback` only when `allowPrivate` is set; a loopback aria2 RPC listener without a secret rejects non-loopback `Host` and `Sec-Fetch-Site: cross-site` (DNS-rebinding defence), and once a secret is configured authentication depends only on the token; `setdir` validates the allow-list before creating directories and an empty `dir` reset is validated too; `RealPath` fails closed on non-`NotExist` errors such as `ELOOP`.
+- **Fixes**: the `h2Prefs` cache is strictly capped at 256 entries (evicts the oldest after expiry cleanup); `Task.ProbeMs` / `Task.DownloadMs` / `Task.AppliedHTTPMode` are returned in task snapshots; see the [release page](docs/RELEASE_PAGE.md) for details.
+- Capabilities introduced in v0.6.0 — MCP stdio, aria2 RPC on demand, Resolver (with goja sandbox), post-processing, DASH/HLS streaming, BT management and `config` runtime switches — are unchanged and remain compatible with 0.6.0 plugins.
 
 ## Interfaces and commands
 
@@ -135,7 +127,7 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
-Release verification (2026-12-29): `go test -count=1 ./...` passed **151** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 9 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
+Release verification (2026-12-30): `go test -count=1 ./...` passed **171** tests, all-protocol e2e **16/16**, `gofmt` / `go vet` clean; all 9 `tts-kernel-*` assets built and passed `SHA256SUMS` verification. See the [release page](docs/RELEASE_PAGE.md).
 
 ## Acknowledgements
 

@@ -3,7 +3,7 @@
 # TTS Kernel
 
 > **Tread The Sky** — 多协议下载内核（Go 单二进制；sidecar / NDJSON over stdio / MCP stdio / aria2 JSON-RPC 兼容层）。
-> 当前版本 **v0.6.0**（对应插件 0.6.0+）。为 [dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download) 提供下载能力，也可作为独立 CLI 或供其他生态调用。
+> 当前版本 **v0.6.1**（对应插件 0.6.1+）。为 [dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download) 提供下载能力，也可作为独立 CLI 或供其他生态调用。
 
 > **文档入口**：[构建与接手](docs/BUILDING.md) · [发布页](docs/RELEASE_PAGE.md) · [MCP](docs/mcp.md) · [aria2 RPC](docs/aria2-rpc.md) · [NDJSON 协议](docs/ndjson-protocol.md) · [插件仓库](https://github.com/CXk253-chenxing/dsh-chunk-download)
 
@@ -22,20 +22,12 @@
 - **安全**：SSRF 防护（**默认关闭**，`blockPrivateNetwork` / `--block-private` 可启用：阻止内网/回环/链路本地/云元数据，覆盖 HTTP 重定向、HLS/DASH 分片、Metalink 镜像、FTP/FTPS/SFTP 目标与 Webhook 回调及其重定向；启用后 `allowPrivateNetwork` / `--allow-private` 显式放行）、HTML/分享页拒绝、路径/文件名清洗、白名单 fail-closed 且按**真实路径**校验（解析目标目录及所有已存在父目录的符号链接）、符号链接拒绝、解压安全、跨主机敏感头剥离、aria2 RPC 加固（非回环监听必须 secret，不再用 Host 头做访问控制）。使用代理时最终目标由代理解析，本地 SSRF 检查不能保证代理侧解析结果，严格模式请自行确认代理可信。
 - **入口**：CLI、NDJSON `serve`、MCP stdio、aria2 JSON-RPC 兼容层；MCP/NDJSON 可按需启停 aria2 端点。
 
-## v0.6.0 新功能摘要
+## v0.6.1 更新摘要
 
-- **MCP stdio 服务**：`tts-kernel mcp`（JSON-RPC 2.0 over stdio；`initialize`/`tools/list`/`tools/call`）；工具 `download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`、`protocols`、`config`、`rpc`；兼容 `chunk_download*` 别名。与插件使用的 NDJSON `serve` 相互独立。
-- **aria2 JSON-RPC 按需启停**：MCP `rpc` 工具与 NDJSON `rpc-start`/`rpc-status`/`rpc-stop` 可在运行中启动/停止 aria2 兼容端点（默认 `127.0.0.1:6800`，`listen` 支持 `:0`）；非回环监听强制要求 `secret`，回执只回 `secretSet`；端点共享当前进程的引擎与任务；独立 `tts-kernel rpc` 子命令保留。
-- **Resolver 解析接口**：`resolver` + `resolverPath`/`resolverScript`/`resolverCommand`/`resolverArgs`；JS 默认 goja 沙箱；`tts-kernel resolve` 与 NDJSON `resolve` 可只解析不下载。
-- **下载后处理**：解压/分类/脚本/webhook；任务新增 `extractedDir`/`postStatus`/`seeding`/`seedingDone`。
-- **DASH**：分片流式写盘、A/V 双轨并行、`muxMode` 按输入大小自动选择纯 Go/Rust 流式合并（失败回退另一条内置路径，最后 ffmpeg）。
-- **HLS**：分片流式落盘；AES-128 统一 Go 流式解密（128KiB 缓冲）；Rust `decrypt` 保留显式/测试使用。
-- **HTTP 高速路径**：256KiB 读缓冲、无锁令牌桶快路径、进度批量落账、主源/镜像并发探测、client/Transport 跨任务复用、H1/H2 小样本测速（冷缓存仅 HTTPS 且 ≥32MiB 的文件测速，同一 host 结论缓存 30 分钟复用，小文件有缓存结论时也复用；http→https 302 大文件按最终 HTTPS 地址测速；自动选择结果只写 `appliedHttpMode` 不持久化 `httpMode`；内核直接计时 `downloadMs` 为纯传输阶段耗时，`probeMs` 单列 HTTP 探测耗时，探测时间不计入下载时间）、默认 16 连接 / 512KiB 分片。
-- **安全加固**：SSRF（默认关闭，`blockPrivateNetwork` 启用）、HTML/分享页、`--allow-dir` fail-closed、SFTP 主机密钥、解压安全、跨主机敏感头剥离、aria2 RPC 加固、goja 子进程沙箱。
-- **NDJSON 交互加固**：`rid` 回显、一次一答、`remove` op、`version` op、字段/options 白名单、长操作并发上限、任务上限。
-- **协议与运行时**：FTP 目录树/FTPES、GitHub 镜像、扩展/功能注册通道、`config` 运行时开关。
-
-完整说明见 [发布页](docs/RELEASE_PAGE.md)。
+- **测速与计时**：H1/H2 自动测速仅对 HTTPS 且 ≥32MiB 的冷缓存文件执行，同一 host 结论缓存 30 分钟（上限 256 项）；小文件跳过测速（有缓存结论时复用）；`http→https` 302 大文件按跟随重定向后的最终 URL 测速；自动选择只写 `appliedHttpMode`，不再持久化 `httpMode`；两路测速都失败时跳过而非固化回退 H1；计时拆分为 `probeMs`（HTTP 探测/测速）与 `downloadMs`（内核直接计时的纯传输阶段），每次运行清零并在非 HTTP 协议下正确归零。
+- **安全**：`relDir` 拼出的子目录在 `add` 与 FTP 落盘前做真实路径白名单 + 无符号链接链校验（堵住绕过 `--allow-dir` 写出文件）；FTP 目录树与 HTTP 递归解析继承引擎级 SSRF 开关；`RunPostProcess` 尊重任务 `blockPrivateNetwork`；Webhook Transport 克隆 `DefaultTransport`（保留环境代理）并在结束后关闭空闲连接，`allowLoopback` 仅在 `allowPrivate` 时开启；未设 secret 的回环 aria2 RPC 拒绝非回环 `Host` 与 `Sec-Fetch-Site: cross-site`（防浏览器 DNS rebinding），配置 secret 后鉴权只认 token；`setdir` 先校验白名单再建目录，空 `dir` 重置同样校验；`RealPath` 对 `ELOOP` 等非 `NotExist` 错误 fail-closed。
+- **修复**：`h2Prefs` 缓存严格不超过 256 项（过期清理后仍满则淘汰最旧）；`Task.ProbeMs` / `Task.DownloadMs` / `Task.AppliedHTTPMode` 随任务快照返回；完整说明见 [发布页](docs/RELEASE_PAGE.md)。
+- v0.6.0 引入的 MCP stdio、aria2 RPC 按需启停、Resolver（含 goja 沙箱）、下载后处理、DASH/HLS 流式、BT 管理、`config` 运行时开关等能力保持不变，接口兼容 0.6.0 插件。
 
 ## 接口与命令
 
@@ -125,7 +117,7 @@ TTS_RUST_TOOL=../dsh-chunk-download/bin/linux-arm64/dsh-dl-rs go test -count=1 .
 DSH_E2E_ED2K_LINK='ed2k://...' go test -count=1 -run TestE2EED2K ./...
 ```
 
-本次发布验证（2026-12-29）：`go test -count=1 ./...` **151** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；9 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
+本次发布验证（2026-12-30）：`go test -count=1 ./...` **171** 个测试全绿，全协议 e2e **16/16**，`gofmt` / `go vet` 通过；9 个 `tts-kernel-*` 资产全部构建并通过 `SHA256SUMS` 校验。详见 [发布页](docs/RELEASE_PAGE.md)。
 
 ## 参考与致谢
 

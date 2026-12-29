@@ -2,7 +2,7 @@
 
 > **入口**：本文档是 `tts-kernel` 的构建、验证和接手入口。先读 [0. 速查](#0-速查)，再按 [1](#1-分层总览) → [5](#5-构建矩阵) 构建；接口在 [6](#6-接口与命令)，踩坑在 [7](#7-踩过的坑)。
 > 配套文档：[发布页](RELEASE_PAGE.md) · [MCP](mcp.md) · [aria2 RPC](aria2-rpc.md) · [NDJSON 协议](ndjson-protocol.md) · 插件仓库 `docs/BUILDING.md`。
-> 当前版本：`tts-kernel` 0.6.0（对应插件 0.6.0+）。
+> 当前版本：`tts-kernel` 0.6.1（对应插件 0.6.1+）。
 
 ## 0. 速查
 

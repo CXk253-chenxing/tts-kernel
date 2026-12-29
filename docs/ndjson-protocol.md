@@ -37,7 +37,7 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | `getdir` | — | `{"ev":"dir","dir":"…","source":"flag|env|saved|platform|setdir"}`（当前默认下载目录） |
 | `setdir` | `dir`（空串清除设置并恢复平台默认） | `{"ev":"ok","op":"setdir","dir":"…","source":"…"}`；受 `--allow-dir` 白名单约束 |
 | `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors","relDir"}],"sharePage":false}`（只解析不下载；`relDir` 给出建议子目录；`sharePage=true` 表示这是网盘/视频分享页、当前没有解析出直链） |
-| `version` | 无 | `{"ev":"version","version":"0.6.0","api":2,"protocol":"ndjson","minPlugin":"0.6.0"}`（插件启动时握手检查版本/协议兼容性） |
+| `version` | 无 | `{"ev":"version","version":"0.6.1","api":2,"protocol":"ndjson","minPlugin":"0.6.0"}`（插件启动时握手检查版本/协议兼容性） |
 | `btstats` | 可选 `id`、`detail`（true 附 peer/分片明细） | `{"ev":"btstats","stats":[BTTaskInfo…]}`（不给 id 返回全部 BT 任务摘要） |
 | `rpc-start` | 可选 `listen`（默认 `127.0.0.1:6800`，支持 `:0`）、`secret`（非回环监听必须） | `{"ev":"rpc","ok":true,"action":"start","server":{…},"servers":[…]}`；只回 `secretSet`，不回显 secret |
 | `rpc-status` | — | `{"ev":"rpc","ok":true,"action":"status","servers":[…]}` |
@@ -61,7 +61,7 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | 后处理 | `autoExtract`、`extractDir`、`extractDelete`、`category`、`autoClassify`、`postScript`、`webhooks[]` | 解压 zip/7z/rar/tar*（防 Zip Slip/符号链接/超限）；分类目录；脚本（文件路径作 argv[1] + `TTS_*` 环境变量，不经 shell）；完成后 POST JSON |
 | DASH 合并 | `muxMode`（`auto`/`purego`/`ffmpeg`/`none`） | `auto` 按输入大小自动选择纯 Go（mp4ff）或 Rust 流式 muxer（`dsh-dl-rs mux`，只保存 sample 元数据）；阈值见 `internal/engine/dash.go` 的 `muxRustMinBytes`；选定路径失败回退另一条内置路径，再回退外部 ffmpeg；`purego` 只用纯 Go；`none` 保留分离轨 |
 
-任务新增字段：`files[]`、`extractedDir`、`postStatus`、`seeding`、`seedingDone`。BT 统计结构 `BTTaskInfo` 含 `trackers`、`peerCount`、`connectedPeers`、`uploadingPeers`、`downloadingPeers`、`pieceCount`、`completedPieces`、`partialPieces`、`pieceStates`、`downloaded`、`uploaded`、`ratio`、`seeding`，`detail=true` 时附 `piecesDetail[]`、`peersDetail[]`。
+任务新增字段：`files[]`、`extractedDir`、`postStatus`、`seeding`、`seedingDone`。0.6.1 起任务快照还返回 `probeMs`（最近一次运行 HTTP 探测/测速阶段耗时，毫秒）、`downloadMs`（最近一次运行纯传输阶段耗时，毫秒；不含探测、文件准备/续传校验、排队/暂停与后处理）与 `appliedHttpMode`（最近一次运行实际选用的协议 `h1`/`h2`，仅展示；不会写回持久化的 `httpMode`）。BT 统计结构 `BTTaskInfo` 含 `trackers`、`peerCount`、`connectedPeers`、`uploadingPeers`、`downloadingPeers`、`pieceCount`、`completedPieces`、`partialPieces`、`pieceStates`、`downloaded`、`uploaded`、`ratio`、`seeding`，`detail=true` 时附 `piecesDetail[]`、`peersDetail[]`。
 
 `resolve` 解析器输出 JSON 约定（stdout）：`{"url":"…","name":"…","headers":{},"mirrors":[]}`、`{"title":"…","entries":[…]}` 或数组 `[{...}]`；`yt-dlp` 用 `--dump-json` 多行 JSON。仅允许 `http/https/ftp/ftps/sftp` 结果进入任务。
 
