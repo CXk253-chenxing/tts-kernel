@@ -5,8 +5,10 @@
 //   - `tts-kernel mcp` 的 rpc 工具（别名 aria2 / chunk_download_rpc）；
 //   - `tts-kernel serve` 的 rpc-start / rpc-status / rpc-stop op（插件 chunk_download_rpc）。
 //
-// 默认监听 127.0.0.1:6800（路径 /jsonrpc）；MCP/NDJSON 入口对非回环监听强制要求 secret。
-// 安全加固：只允许回环 Origin、非回环 Host 且无 secret 时拒绝、JSONP 回调名校验、CORS 不再 *。
+// 默认监听 127.0.0.1:6800（路径 /jsonrpc）；所有入口（独立 rpc 进程、MCP/NDJSON 按需启停）都在启动阶段
+// 强制要求：非回环监听必须配置 secret（fail-closed），拒绝“无鉴权的控制面暴露到局域网/公网”。
+// 安全加固：只允许回环 Origin、非回环监听必须有 secret 且请求必须带 token、JSONP 回调名校验并只允许回环连接、
+// CORS 不再 *；不再用客户端可控的 Host 头判断请求是否来自远程。
 package aria2
 
 import (
@@ -144,6 +146,44 @@ func isLoopbackOrigin(origin string) bool {
 	return isLoopbackHostport(u.Host)
 }
 
+// isLoopbackRemote 判断真实连接来源地址（r.RemoteAddr，由内核根据 TCP 连接填充，客户端不可伪造）
+// 是否为回环地址。不能拿客户端可控的 Host 头当连接来源认证。
+func isLoopbackRemote(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// listenerIsLoopback 判断实际绑定的监听器是否只监听回环地址（按 ln.Addr() 判断，而不是配置字符串）。
+func listenerIsLoopback(ln net.Listener) bool {
+	if ln == nil || ln.Addr() == nil {
+		return false
+	}
+	if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+		return ta.IP != nil && ta.IP.IsLoopback()
+	}
+	return isLoopbackHostport(ln.Addr().String())
+}
+
+// ServeRejectsNonLoopbackWithoutSecret 在 Serve 之前做 fail-closed 校验：
+// 非回环监听 + 空 secret 直接拒绝（返回可读错误），避免无鉴权的下载控制面暴露到网络。
+func (s *Server) validateListener(ln net.Listener) error {
+	if strings.TrimSpace(s.cfg.Secret) == "" && !listenerIsLoopback(ln) {
+		return fmt.Errorf("aria2 rpc: 非回环监听 %s 必须配置 secret（--rpc-secret 风格；空 secret 只允许回环监听）", ln.Addr().String())
+	}
+	return nil
+}
+
 func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin != "" {
@@ -157,11 +197,6 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-	// 非回环 Host 视为远程访问：必须配置 --rpc-secret
-	if r.Host != "" && !isLoopbackHostport(r.Host) && s.cfg.Secret == "" {
-		http.Error(w, "forbidden: remote access requires --rpc-secret", http.StatusForbidden)
-		return
-	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -176,7 +211,8 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		if !ok || !isLoopbackHostport(r.Host) {
+		// JSONP 只允许真实回环连接（r.RemoteAddr），不用客户端可伪造的 Host 头判断。
+		if !ok || !isLoopbackRemote(r.RemoteAddr) {
 			http.Error(w, "forbidden: invalid jsoncallback", http.StatusForbidden)
 			return
 		}
@@ -1045,12 +1081,19 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.Serve(ctx, ln)
+	if verr := s.Serve(ctx, ln); verr != nil {
+		_ = ln.Close()
+		return verr
+	}
+	return nil
 }
 
 // Serve 在已绑定的监听器上提供 HTTP JSON-RPC 服务（阻塞直到 ctx 取消或 Shutdown）。
 // 调用方可以先 net.Listen 再调用 Serve，这样端口占用/权限错误会同步返回，适合 MCP/插件在运行时启停 RPC。
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	if err := s.validateListener(ln); err != nil {
+		return err
+	}
 	httpSrv := &http.Server{Handler: s.Handler()}
 	s.SetShutdown(func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

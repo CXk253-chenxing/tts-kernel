@@ -70,7 +70,7 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `hostLimit` | int | 每 host 最大连接数（1~1024；立即生效并重置 host 信号量） |
 | `connections` | int | 新任务默认并发连接数（1~64，默认 16） |
 | `minSegmentSize` | int | 新任务默认最小分片字节（16KiB~1GiB，默认 512KiB） |
-| `httpMode` | `auto`/`h1`/`h2` | 新任务默认 HTTP 协议（`auto` 仍会做 H1/H2 小样本测速） |
+| `httpMode` | `auto`/`h1`/`h2` | 新任务默认 HTTP 协议（`auto` 仅对 HTTPS 且 ≥32MiB 的文件做 H1/H2 小样本测速，同一 host 结论缓存复用；小文件直接跳过测速） |
 | `muxMode` | `auto`/`purego`/`ffmpeg`/`none` | 新任务 DASH 合并默认模式 |
 | `proxy` | string | 新任务默认代理（http/https URL） |
 | `autoProxy` | bool | 新任务默认境外走代理、境内直连 |

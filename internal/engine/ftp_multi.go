@@ -21,7 +21,8 @@ func (e *Engine) ftpRestSupported(ctx context.Context, u *url.URL, opts Options,
 	if size < 2 {
 		return false
 	}
-	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure)
+	allowPrivate, allowLoopback := e.ftpSSRFPolicy(opts)
+	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure, allowPrivate, allowLoopback)
 	if err != nil {
 		return false
 	}
@@ -163,7 +164,8 @@ func (e *Engine) ftpSegmentOnce(ctx context.Context, ts *taskState, opts Options
 		return nil
 	}
 	remaining := seg.End - start + 1
-	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure)
+	allowPrivate, allowLoopback := e.ftpSSRFPolicy(opts)
+	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure, allowPrivate, allowLoopback)
 	if err != nil {
 		return err
 	}

@@ -201,3 +201,48 @@ func safeDialContext(allowPrivate, allowLoopback bool, proxyHost string) func(ct
 		return nil, lastErr
 	}
 }
+
+// optionsAllowPrivateNetwork 在没有 *Engine 的独立路径（如 FTP 目录树解析）上按 Options + 环境变量
+// 判断 SSRF 放行，语义与 allowPrivateNetwork 一致：默认关闭 SSRF 防护（允许私网）。
+func optionsAllowPrivateNetwork(opts Options) bool {
+	if opts.AllowPrivateNetwork || envTruthy(envAllowPrivateNetwork) {
+		return true
+	}
+	if opts.BlockPrivateNetwork || envTruthy(envBlockPrivateNetwork) {
+		return false
+	}
+	return true
+}
+
+// ssrfAllowedIPs 在 SSRF 防护启用（allowPrivate=false）时解析并过滤目标主机，返回可拨号的 IP 列表；
+// allowPrivate=true 时返回 nil（不额外解析，调用方按原逻辑拨号）。FTP/FTPS/SFTP 等非 HTTP 协议用它
+// 获得与 HTTP 一致的私网/回环/元数据拦截。
+func ssrfAllowedIPs(ctx context.Context, host string, allowPrivate, allowLoopback bool) ([]net.IP, error) {
+	if allowPrivate {
+		return nil, nil
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" {
+		return nil, fmt.Errorf("SSRF 防护：缺少主机名")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedPrivateIP(ip, allowLoopback) {
+			return nil, fmt.Errorf("SSRF 防护：拒绝连接内网/回环地址 %s（可设置 allowPrivateNetwork=true 显式允许）", ip.String())
+		}
+		return []net.IP{ip}, nil
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	if err != nil {
+		return nil, err
+	}
+	allowed, blocked := filterAllowedIPs(addrs, allowLoopback)
+	if len(allowed) == 0 {
+		if blocked != nil {
+			return nil, fmt.Errorf("SSRF 防护：域名 %s 解析到内网/回环地址 %s，已拒绝（可设置 allowPrivateNetwork=true 显式允许）", host, blocked)
+		}
+		return nil, fmt.Errorf("无法解析主机 %s", host)
+	}
+	return allowed, nil
+}

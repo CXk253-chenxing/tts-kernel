@@ -126,3 +126,60 @@ func checkNoSymlinkChain(root, target string) error {
 	}
 	return nil
 }
+
+// RealPath 返回 p 解析符号链接后的真实路径：已存在的部分用 EvalSymlinks 解析，
+// 尚不存在的尾部按词法拼接（与 os.MkdirAll 的创建语义一致）。用于目录白名单判断。
+func RealPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real), nil
+	}
+	// 逐级向上找最近的存在祖先，解析其真实路径后拼回不存在的尾部
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{real}, tail...)...), nil
+		}
+	}
+}
+
+// PathWithinRoot 判断 target 的真实路径（解析符号链接）是否位于 root 之内。
+func PathWithinRoot(target, root string) bool {
+	t, err := RealPath(target)
+	if err != nil {
+		return false
+	}
+	r, err := RealPath(root)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(r, t)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+// CheckAllowedDir 校验 dir 的真实路径是否落在 AllowedDirRoots 之内（未配置白名单时不限制）。
+// 与纯词法判断不同：/allowed/downloads -> /outside 这类符号链接目录会被真实路径解析后拒绝。
+func (e *Engine) CheckAllowedDir(dir string) error {
+	if len(e.allowedDirRoots) == 0 {
+		return nil
+	}
+	for _, root := range e.allowedDirRoots {
+		if PathWithinRoot(dir, root) {
+			return nil
+		}
+	}
+	return fmt.Errorf("目录不在允许的 allow-dir 范围内（按真实路径校验）: %s", dir)
+}

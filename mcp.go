@@ -886,6 +886,7 @@ func cmdMCP(args []string) int {
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(mirrorPrefixes), OverseasHosts: []string(overseasHosts),
 		AllowPrivateNetwork: *allowPrivate,
+		AllowedDirRoots:     roots,
 	}, func(ev engine.Event) {
 		// MCP 当前不发送主动事件通知（客户端用 status/wait 查询）；避免向 stdout 写非 JSON-RPC 行。
 		// 但进程内启动的 aria2 RPC 端点需要引擎事件来维护实时速度。

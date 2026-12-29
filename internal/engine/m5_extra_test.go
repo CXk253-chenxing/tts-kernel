@@ -233,6 +233,10 @@ func TestDASHMaxBandwidthPicksLowerRepresentation(t *testing.T) {
 }
 
 func TestHTTPAutoProtocolSelection(t *testing.T) {
+	// 默认 32MiB 以下不测速（见 http2ProbeMinSize）；这里临时调小以覆盖 H1/H2 自动测速逻辑。
+	oldMin := http2ProbeMinSize
+	http2ProbeMinSize = 1 << 20
+	defer func() { http2ProbeMinSize = oldMin }()
 	payload := makePayload(2 << 20)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 1 {

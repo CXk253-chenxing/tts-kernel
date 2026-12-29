@@ -33,6 +33,9 @@ type Config struct {
 	AllowPrivateNetwork bool
 	// BlockPrivateNetwork 启用 SSRF 防护：阻止访问内网/回环/链路本地/云元数据（默认 false：默认允许）。
 	BlockPrivateNetwork bool
+	// AllowedDirRoots 是下载目录白名单（空 = 不限制）。所有任务目录在创建与写入前都要按真实路径
+	// （解析符号链接）确认位于这些根目录之内，防止目录内的符号链接把写入引到白名单之外。
+	AllowedDirRoots []string
 }
 
 // Engine 是内核的入口：管理任务、事件与状态目录。
@@ -67,6 +70,12 @@ type Engine struct {
 
 	clientMu sync.Mutex
 	clients  map[string]*http.Client
+
+	// allowedDirRoots 是下载目录白名单（真实路径比较，见 checkAllowedDir）。
+	allowedDirRoots []string
+	// h2Prefs 缓存每个 host 的 H1/H2 测速结论（TTL 见 http2ProbeTTL），避免同一 host 重复测速。
+	h2PrefMu sync.Mutex
+	h2Prefs  map[string]h2Pref
 
 	nameMu   sync.Mutex
 	reserved map[string]string // targetPath → taskID（防止并发任务选到同一文件名）
@@ -104,7 +113,8 @@ func NewWithConfig(stateDir string, cfg Config, emit func(Event)) *Engine {
 		baseAllowPrivateNetwork: cfg.AllowPrivateNetwork,
 		blockPrivateNetwork:     cfg.BlockPrivateNetwork,
 		baseBlockPrivateNetwork: cfg.BlockPrivateNetwork,
-		baseMaxConcurrent:       cfg.MaxConcurrent, baseGlobalRate: cfg.GlobalRate, baseHostLimit: cfg.HostLimit}
+		baseMaxConcurrent:       cfg.MaxConcurrent, baseGlobalRate: cfg.GlobalRate, baseHostLimit: cfg.HostLimit,
+		allowedDirRoots: append([]string(nil), cfg.AllowedDirRoots...)}
 	if e.hostLimit <= 0 {
 		e.hostLimit = 32
 	}
@@ -290,6 +300,9 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	}
 	opts = e.applyDefaultOptions(opts)
 	opts = normalizeOptions(opts)
+	if err := e.CheckAllowedDir(opts.Dir); err != nil {
+		return nil, err
+	}
 	// 记录任务主 URL 的 host：后续子请求（镜像/分片/重定向）跨 host 时据此剥离敏感请求头。
 	// 必须写进任务 Options，下载各协议路径都会重新读取它（只在 download() 局部设置会漏给镜像）。
 	if u, err := neturl.Parse(url); err == nil && u.Host != "" {
@@ -459,7 +472,7 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 			ts.task.PostProcessing = true
 			ts.mu.Unlock()
 			ctxPost, cancelPost := context.WithTimeout(context.Background(), 30*time.Minute)
-			extraDir, postSummary, postErr := RunPostProcess(ctxPost, &taskSnap)
+			extraDir, postSummary, postErr := e.runPostProcess(ctxPost, &taskSnap)
 			cancelPost()
 			ts.mu.Lock()
 			ts.task.PostProcessing = false

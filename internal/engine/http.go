@@ -50,6 +50,20 @@ const (
 	stealMinElapsed       = 2 * time.Second
 )
 
+// http2ProbeMinSize：小于该大小的文件跳过 H1/H2 小样本测速。测速本身要发两次额外请求
+// （各一次 TLS 握手 + 样本字节），对小文件来说占比很高；而单连接冷启动样本也无法预测
+// 多连接并发下载时的协议表现。大文件才值得测速。测试可临时调小。
+var http2ProbeMinSize = int64(32 << 20)
+
+// http2ProbeTTL：同一 host 的测速结论缓存时长（批量/顺序下载同一站点时不再重复测速）。
+const http2ProbeTTL = 30 * time.Minute
+
+// h2Pref 是某个 host 的 H1/H2 测速结论。
+type h2Pref struct {
+	useH2 bool
+	at    time.Time
+}
+
 // DefaultOverseasHosts 是 AutoProxy 模式下默认走代理的境外常见域名后缀。
 var DefaultOverseasHosts = []string{
 	"github.com", "githubusercontent.com", "githubassets.com", "ghproxy.com",
@@ -123,7 +137,6 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	}
 
 	tr := base.Clone()
-	tr.DialContext = safeDialContext(allowPrivate, allowLoopback, proxyHost)
 	if proxyURL != nil {
 		if opts.AutoProxy {
 			hosts := e.overseasHosts
@@ -147,29 +160,34 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 			tr.Proxy = http.ProxyURL(proxyURL)
 		}
 	}
-	// 代理目标在 Proxy 函数里做 SSRF 校验（DialContext 只能看到代理服务器地址）。
-	checkProxyTarget := func(req *http.Request) error {
-		if req == nil || req.URL == nil || allowPrivate {
-			return nil
-		}
-		return checkSSRFURL(req.Context(), req.URL, allowPrivate, allowLoopback)
-	}
-	if tr.Proxy != nil {
-		origProxy := tr.Proxy
-		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			if err := checkProxyTarget(req); err != nil {
-				return nil, err
+	// SSRF 防护启用（allowPrivate=false）时才挂安全拨号与逐请求校验：关闭防护（默认）时
+	// 不额外包一层 Proxy 钩子/DNS 预解析，避免每次请求（含重定向）都付出无谓的开销。
+	if !allowPrivate {
+		tr.DialContext = safeDialContext(allowPrivate, allowLoopback, proxyHost)
+		// 代理目标在 Proxy 函数里做 SSRF 校验（DialContext 只能看到代理服务器地址）。
+		checkProxyTarget := func(req *http.Request) error {
+			if req == nil || req.URL == nil {
+				return nil
 			}
-			return origProxy(req)
+			return checkSSRFURL(req.Context(), req.URL, allowPrivate, allowLoopback)
 		}
-	} else {
-		// 即使没有代理也挂一个 Proxy 函数：用于在拨号前对每个请求（含重定向目标）做 SSRF 校验；
-		// 真正拨号仍由 safeDialContext 检查解析后的 IP（防 DNS 重绑定）。
-		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			if err := checkProxyTarget(req); err != nil {
-				return nil, err
+		if tr.Proxy != nil {
+			origProxy := tr.Proxy
+			tr.Proxy = func(req *http.Request) (*url.URL, error) {
+				if err := checkProxyTarget(req); err != nil {
+					return nil, err
+				}
+				return origProxy(req)
 			}
-			return nil, nil
+		} else {
+			// 即使没有代理也挂一个 Proxy 函数：用于在拨号前对每个请求（含重定向目标）做 SSRF 校验；
+			// 真正拨号仍由 safeDialContext 检查解析后的 IP（防 DNS 重绑定）。
+			tr.Proxy = func(req *http.Request) (*url.URL, error) {
+				if err := checkProxyTarget(req); err != nil {
+					return nil, err
+				}
+				return nil, nil
+			}
 		}
 	}
 	client := withRedirectPolicy(&http.Client{Transport: tr})
@@ -805,10 +823,15 @@ func nameFromURL(rawURL string) string {
 // ---- main download flow ----
 
 func (e *Engine) download(ctx context.Context, ts *taskState) error {
+	probeStart := time.Now()
 	ts.mu.Lock()
 	t := ts.task
 	opts := t.Options
 	ts.mu.Unlock()
+	// 写盘前再次按真实路径校验下载目录（防任务创建后目录被换成指向白名单外的符号链接）。
+	if err := e.CheckAllowedDir(t.Dir); err != nil {
+		return err
+	}
 	if u, err := url.Parse(t.URL); err == nil {
 		opts.originHost = u.Host // 敏感头只发给任务主 URL 的 host
 		opts.originScheme = strings.ToLower(u.Scheme)
@@ -1004,18 +1027,22 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 
 	// HTTP(S)：未显式指定协议时，用对端小样本测速在 HTTP/1.1 与 HTTP/2 之间自动选。
 	// 不同 CDN 的限速策略差异极大（例如 Aliyun 对 H1 限到 ~100KB/s、npmmirror 对 H2 限速）。
-	if (proto == ProtocolHTTP || proto == ProtocolHTTPS) && (opts.HTTPMode == "" || strings.EqualFold(opts.HTTPMode, "auto")) && !opts.HTTP2 && ts.task.Total >= 1<<20 {
-		chosen := "h1"
-		if e.pickHTTP2(ctx, ts, opts, ts.task.Total) {
-			chosen = "h2"
+	// 小文件直接跳过测速（见 http2ProbeMinSize）；同一 host 的结论会缓存复用（http2ProbeTTL）。
+	if (proto == ProtocolHTTP || proto == ProtocolHTTPS) && (opts.HTTPMode == "" || strings.EqualFold(opts.HTTPMode, "auto")) && !opts.HTTP2 {
+		if chosen, ok := e.chooseHTTPMode(ctx, ts, opts, ts.task.Total); ok {
+			opts.HTTPMode = chosen
+			client = e.clientFor(opts)
+			ts.mu.Lock()
+			ts.client = client
+			ts.task.Options.HTTPMode = chosen
+			ts.mu.Unlock()
 		}
-		opts.HTTPMode = chosen
-		client = e.clientFor(opts)
-		ts.mu.Lock()
-		ts.client = client
-		ts.task.Options.HTTPMode = chosen
-		ts.mu.Unlock()
 	}
+	// 探测阶段（主源/镜像探测 + H1/H2 测速）的耗时单独记录为 probeMs：
+	// 它不属于下载传输时间，调用方可据此计算「总下载时间 = 完成时间 - 开始时间 - probeMs」。
+	ts.mu.Lock()
+	ts.task.ProbeMs = time.Since(probeStart).Milliseconds()
+	ts.mu.Unlock()
 
 	if err := os.MkdirAll(t.Options.Dir, 0o755); err != nil {
 		return err
@@ -1051,19 +1078,60 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	return e.finalizeFile(ts, fh, opts, partPath, finalPath)
 }
 
+// chooseHTTPMode 决定 auto 模式下的 HTTP 协议（"h1"/"h2"）。返回 ok=false 表示跳过测速、沿用默认 H1：
+//   - 小文件（< http2ProbeMinSize）不测速：两次额外请求/握手对下载本身占比太高；
+//   - 非 HTTPS 不测速：Go 的 http.Transport 默认不启用 h2c，H2 探测必然失败；
+//   - 同一 host 的测速结论在 http2ProbeTTL 内复用，避免批量/顺序下载重复测速。
+func (e *Engine) chooseHTTPMode(ctx context.Context, ts *taskState, opts Options, total int64) (string, bool) {
+	u, uerr := url.Parse(ts.task.URL)
+	if uerr != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return "", false
+	}
+	key := strings.ToLower(u.Host) + "|" + opts.Proxy + "|" + fmt.Sprintf("%v", opts.AutoProxy)
+	e.h2PrefMu.Lock()
+	if p, ok := e.h2Prefs[key]; ok && time.Since(p.at) < http2ProbeTTL {
+		e.h2PrefMu.Unlock()
+		if p.useH2 {
+			return "h2", true
+		}
+		return "h1", true
+	}
+	e.h2PrefMu.Unlock()
+	if total < http2ProbeMinSize {
+		// 小文件：没有该 host 的缓存结论时直接跳过测速（默认 H1）
+		return "", false
+	}
+	useH2, decided := e.pickHTTP2(ctx, ts, opts, total)
+	if decided {
+		e.h2PrefMu.Lock()
+		if e.h2Prefs == nil {
+			e.h2Prefs = map[string]h2Pref{}
+		}
+		now := time.Now()
+		if len(e.h2Prefs) >= 256 {
+			for k, v := range e.h2Prefs {
+				if now.Sub(v.at) >= http2ProbeTTL {
+					delete(e.h2Prefs, k)
+				}
+			}
+		}
+		e.h2Prefs[key] = h2Pref{useH2: useH2, at: now}
+		e.h2PrefMu.Unlock()
+	}
+	if useH2 {
+		return "h2", true
+	}
+	return "h1", true
+}
+
 // pickHTTP2 用同一 URL 的最后一段小样本分别走 HTTP/1.1 与 HTTP/2 测速，决定下载用哪个协议。
-// 只有 H2 明显更快（>1.1x）才选 H2；两只都失败时回退 H1。
-func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, total int64) bool {
-	// 小文件少采一点，避免测速本身浪费太多流量（256KiB × 2 对 2MB 文件是 25% 额外下载）；
-	// 大文件仍用 256KiB 保证 H1/H2 差异判断稳定。
-	sample := int64(256 << 10)
-	switch {
-	case total < 2<<20:
-		sample = 32 << 10
-	case total < 8<<20:
+// 只有 H2 明显更快（>1.1x）才选 H2；两只都失败时回退 H1。第二个返回值表示本次是否真的拿到了结论
+// （至少一个协议测速成功），没有结论时调用方不应缓存。
+func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, total int64) (bool, bool) {
+	// 大文件用 128KiB 样本保证 H1/H2 差异判断稳定（探测只在 >= http2ProbeMinSize 时进行）。
+	sample := int64(128 << 10)
+	if total < 64<<20 {
 		sample = 64 << 10
-	case total < 32<<20:
-		sample = 128 << 10
 	}
 	if total/8 < sample {
 		sample = total / 8
@@ -1079,7 +1147,7 @@ func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, tot
 		o := opts
 		o.HTTPMode = mode
 		c := e.clientFor(o)
-		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		req, rerr := http.NewRequestWithContext(rctx, http.MethodGet, ts.task.URL, nil)
 		if rerr != nil {
@@ -1113,13 +1181,14 @@ func (e *Engine) pickHTTP2(ctx context.Context, ts *taskState, opts Options, tot
 	if os.Getenv("TTS_DEBUG") != "" {
 		fmt.Fprintf(os.Stderr, "[pickHTTP2] h1 ok=%v %.1f B/s | h2 ok=%v %.1f B/s\n", ok1, s1, ok2, s2)
 	}
+	decided := ok1 || ok2
 	switch {
 	case ok1 && ok2:
-		return s2 > s1*1.1
+		return s2 > s1*1.1, decided
 	case ok2:
-		return true
+		return true, decided
 	default:
-		return false
+		return false, decided
 	}
 }
 

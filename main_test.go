@@ -385,3 +385,51 @@ func TestCmdDetectAllowPrivate(t *testing.T) {
 		t.Fatalf("detect 结果不对: %v", out)
 	}
 }
+
+// allow-dir 按真实路径校验：白名单内的符号链接目录（及父级符号链接）指向外部时必须拒绝。
+func TestWithinAllowedDirRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(root, "allowed")
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roots := []string{allowed}
+	link := filepath.Join(allowed, "downloads")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink 不可用: %v", err)
+	}
+	if withinAllowedDir(link, roots) {
+		t.Fatalf("白名单内指向外部的符号链接目录应被拒绝")
+	}
+	if withinAllowedDir(filepath.Join(link, "sub"), roots) {
+		t.Fatalf("符号链接目录下的子目录同样应被拒绝")
+	}
+	// 父级是符号链接（parent-link -> outside）时也应拒绝
+	parentLink := filepath.Join(root, "parent-link")
+	if err := os.Symlink(outside, parentLink); err != nil {
+		t.Fatal(err)
+	}
+	if withinAllowedDir(filepath.Join(parentLink, "x"), roots) {
+		t.Fatalf("父级符号链接应被拒绝")
+	}
+	// 白名单内普通目录与尚不存在的子目录仍允许
+	if !withinAllowedDir(filepath.Join(allowed, "sub", "deep"), roots) {
+		t.Fatalf("白名单内普通子目录应允许")
+	}
+	// 符号链接指向白名单内部时应允许
+	inner := filepath.Join(allowed, "real")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	innerLink := filepath.Join(root, "inner-link")
+	if err := os.Symlink(inner, innerLink); err != nil {
+		t.Fatal(err)
+	}
+	if !withinAllowedDir(innerLink, roots) {
+		t.Fatalf("解析后位于白名单内的符号链接应允许")
+	}
+}

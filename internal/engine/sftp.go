@@ -58,10 +58,16 @@ func sftpHostKeyCallback(opts Options) (ssh.HostKeyCallback, error) {
 	return cb, nil
 }
 
-func dialSFTP(ctx context.Context, u *url.URL, opts Options) (*ssh.Client, *sftp.Client, error) {
-	addr := u.Host
-	if u.Port() == "" {
-		addr += ":22"
+func dialSFTP(ctx context.Context, u *url.URL, opts Options, allowPrivate, allowLoopback bool) (*ssh.Client, *sftp.Client, error) {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		port = "22"
+	}
+	addr := net.JoinHostPort(host, port)
+	ips, serr := ssrfAllowedIPs(ctx, host, allowPrivate, allowLoopback)
+	if serr != nil {
+		return nil, nil, serr
 	}
 	var user string
 	var pass string
@@ -111,9 +117,38 @@ func dialSFTP(ctx context.Context, u *url.URL, opts Options) (*ssh.Client, *sftp
 		HostKeyCallback: hostKeyCB,
 		Timeout:         20 * time.Second,
 	}
-	sshConn, err := ssh.Dial("tcp", addr, cfg)
-	if err != nil {
-		return nil, nil, err
+	var sshConn *ssh.Client
+	if len(ips) == 0 {
+		// SSRF 防护未启用：保持原样按 URL 主机拨号
+		var derr error
+		sshConn, derr = ssh.Dial("tcp", addr, cfg)
+		if derr != nil {
+			return nil, nil, derr
+		}
+	} else {
+		var lastErr error
+		for _, ip := range ips {
+			d := &net.Dialer{Timeout: 20 * time.Second}
+			rawConn, derr := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+			if derr != nil {
+				lastErr = derr
+				continue
+			}
+			c, chans, reqs, cerr := ssh.NewClientConn(rawConn, addr, cfg)
+			if cerr != nil {
+				_ = rawConn.Close()
+				lastErr = cerr
+				continue
+			}
+			sshConn = ssh.NewClient(c, chans, reqs)
+			break
+		}
+		if sshConn == nil {
+			if lastErr == nil {
+				lastErr = fmt.Errorf("无法连接 SFTP 主机 %s", host)
+			}
+			return nil, nil, lastErr
+		}
 	}
 	sc, err := sftp.NewClient(sshConn)
 	if err != nil {
@@ -179,7 +214,8 @@ func (e *Engine) downloadSFTP(ctx context.Context, ts *taskState, opts Options) 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	sshConn, sc, err := dialSFTP(ctx, u, opts)
+	allowPrivate, allowLoopback := e.ftpSSRFPolicy(opts)
+	sshConn, sc, err := dialSFTP(ctx, u, opts, allowPrivate, allowLoopback)
 	if err != nil {
 		return err
 	}

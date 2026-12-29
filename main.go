@@ -256,6 +256,7 @@ func cmdFetch(args []string) int {
 		MaxConcurrent: *maxConcurrent, GlobalRate: *globalRate, HostLimit: *hostLimit,
 		MirrorPrefixes: []string(prefixFlag), OverseasHosts: []string(overseasFlag),
 		AllowPrivateNetwork: *fetchAllowPrivate, BlockPrivateNetwork: *fetchBlockPrivate,
+		AllowedDirRoots: roots,
 	}, emit)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -350,17 +351,14 @@ func cmdProtocols(args []string) int {
 }
 
 // withinAllowedDir 判断 dir 是否落在 allow-dir 白名单内（未配置白名单时视为不限制）。
+// 按真实路径比较（解析目标目录及其所有已存在父目录的符号链接）：
+// /allowed/downloads -> /outside 这类符号链接目录会被解析到 /outside 后拒绝。
 func withinAllowedDir(dir string, roots []string) bool {
 	if len(roots) == 0 {
 		return true
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return false
-	}
 	for _, root := range roots {
-		rel, rerr := filepath.Rel(root, abs)
-		if rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		if engine.PathWithinRoot(dir, root) {
 			return true
 		}
 	}
@@ -665,6 +663,7 @@ func cmdServe(args []string) int {
 		MirrorPrefixes: []string(servePrefixes), OverseasHosts: []string(serveOverseas),
 		DefaultDir:          serveDir,
 		AllowPrivateNetwork: *serveAllowPrivate, BlockPrivateNetwork: *serveBlockPrivate,
+		AllowedDirRoots: serveAllowedRoots,
 	}, func(ev engine.Event) {
 		if h := rpcHubPtr.Load(); h != nil {
 			h.handleEvent(ev)
@@ -1050,7 +1049,8 @@ func validateServeRequest(raw map[string]json.RawMessage) string {
 }
 
 // cmdRPC 启动 aria2 JSON-RPC 兼容层（独立 HTTP 服务；与 NDJSON serve 互不干扰）。
-// 安全约定：插件始终走 NDJSON over stdio；本层只为兼容 aria2 客户端生态，不启用任何鉴权加固（按需求）。
+// 安全约定：插件始终走 NDJSON over stdio；本层为兼容 aria2 客户端生态提供。默认只监听回环；
+// 非回环监听必须在启动阶段提供 secret（aria2 --rpc-secret 风格），否则拒绝启动（fail-closed）。
 func cmdRPC(args []string) int {
 	fs := flag.NewFlagSet("rpc", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:6800", "aria2 JSON-RPC listen address (HTTP)")
@@ -1067,6 +1067,10 @@ func cmdRPC(args []string) int {
 	rpcOverseas := mirrorFlag{}
 	fs.Var(&rpcOverseas, "overseas-host", "host suffix routed via proxy when autoProxy (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !rpcListenIsLoopback(*listen) && strings.TrimSpace(*secret) == "" {
+		fmt.Fprintf(os.Stderr, "rpc: 非回环监听 %s 必须提供 --secret（aria2 --rpc-secret 风格；空 secret 只允许回环监听）\n", *listen)
 		return 2
 	}
 

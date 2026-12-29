@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -18,10 +19,16 @@ import (
 
 // dialFTPWithTLS 建立 FTP / FTPS（含 FTPES，显式 AUTH TLS + PROT P）连接。
 // insecureSkipVerify 仅在用户显式开启 ftpsInsecure（自签证书场景）时跳过证书链校验。
-func dialFTPWithTLS(ctx context.Context, u *url.URL, insecureSkipVerify bool) (*ftp.ServerConn, error) {
-	addr := u.Host
-	if u.Port() == "" {
-		addr += ":21"
+// SSRF 防护启用（allowPrivate=false）时先解析并过滤目标主机，只拨号允许的公网 IP（与 HTTP 一致）。
+func dialFTPWithTLS(ctx context.Context, u *url.URL, insecureSkipVerify, allowPrivate, allowLoopback bool) (*ftp.ServerConn, error) {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		port = "21"
+	}
+	ips, serr := ssrfAllowedIPs(ctx, host, allowPrivate, allowLoopback)
+	if serr != nil {
+		return nil, serr
 	}
 	user := "anonymous"
 	pass := "anonymous@"
@@ -34,20 +41,45 @@ func dialFTPWithTLS(ctx context.Context, u *url.URL, insecureSkipVerify bool) (*
 	opts := []ftp.DialOption{ftp.DialWithTimeout(20 * time.Second), ftp.DialWithContext(ctx)}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme == "ftps" || scheme == "ftpes" {
-		if u.Port() == "" {
-			addr = u.Hostname() + ":21"
+		opts = append(opts, ftp.DialWithExplicitTLS(&tls.Config{ServerName: host, InsecureSkipVerify: insecureSkipVerify}))
+	}
+	dialAndLogin := func(addr string) (*ftp.ServerConn, error) {
+		conn, err := ftp.Dial(addr, opts...)
+		if err != nil {
+			return nil, err
 		}
-		opts = append(opts, ftp.DialWithExplicitTLS(&tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: insecureSkipVerify}))
+		if err := conn.Login(user, pass); err != nil {
+			_ = conn.Quit()
+			return nil, fmt.Errorf("ftp login: %w", err)
+		}
+		return conn, nil
 	}
-	conn, err := ftp.Dial(addr, opts...)
-	if err != nil {
-		return nil, err
+	if len(ips) == 0 {
+		// SSRF 防护未启用：保持原样按 URL 主机拨号
+		return dialAndLogin(net.JoinHostPort(host, port))
 	}
-	if err := conn.Login(user, pass); err != nil {
-		_ = conn.Quit()
-		return nil, fmt.Errorf("ftp login: %w", err)
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialAndLogin(net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	return conn, nil
+	if lastErr == nil {
+		lastErr = fmt.Errorf("无法连接 FTP 主机 %s", host)
+	}
+	return nil, lastErr
+}
+
+// ftpSSRFPolicy 返回当前任务对 FTP/FTPS/SFTP 目标的 SSRF 策略（与 HTTP 一致）。
+func (e *Engine) ftpSSRFPolicy(opts Options) (allowPrivate, allowLoopback bool) {
+	allowPrivate = allowPrivateNetwork(e, opts)
+	allowLoopback = allowPrivate || originLoopback(opts.originHost)
+	return
 }
 
 // copyToFile 把 r 从 offset 起顺序写入 fh 并更新进度。
@@ -111,7 +143,8 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure)
+	allowPrivate, allowLoopback := e.ftpSSRFPolicy(opts)
+	conn, err := dialFTPWithTLS(ctx, u, opts.FTPSInsecure, allowPrivate, allowLoopback)
 	if err != nil {
 		return err
 	}

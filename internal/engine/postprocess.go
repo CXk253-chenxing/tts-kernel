@@ -635,6 +635,18 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 
 func (c *cappedBuffer) String() string { return string(c.buf) }
 
+// postSSRFPolicy 是后处理（脚本 URL / webhook）使用的 SSRF 策略，与 HTTP 下载共用同一套判断。
+type postSSRFPolicy struct {
+	allowPrivate  bool
+	allowLoopback bool
+}
+
+// defaultPostSSRFPolicy 用于没有 *Engine 上下文的独立调用：按环境变量判断（默认关闭 SSRF 防护）。
+func defaultPostSSRFPolicy() postSSRFPolicy {
+	allow := !envTruthy(envBlockPrivateNetwork) || envTruthy(envAllowPrivateNetwork)
+	return postSSRFPolicy{allowPrivate: allow, allowLoopback: allow}
+}
+
 // RunPostScript 执行下载后脚本（或当 script 为 http(s) URL 时发送 webhook POST）。
 // 安全设计：
 //   - 不拼 shell 字符串：.sh 用 /bin/sh <script> <path>，.py 用 python3 <script> <path>，其他直接 exec；
@@ -643,6 +655,10 @@ func (c *cappedBuffer) String() string { return string(c.buf) }
 //   - 超时 5 分钟，stdout/stderr 各最多捕获 16KB。
 //   - script 必须来自用户显式传入的 Options.PostScript，禁止传入网页内容。
 func RunPostScript(ctx context.Context, script string, info PostContext) error {
+	return runPostScript(ctx, script, info, defaultPostSSRFPolicy())
+}
+
+func runPostScript(ctx context.Context, script string, info PostContext, pol postSSRFPolicy) error {
 	script = strings.TrimSpace(script)
 	if script == "" {
 		return nil
@@ -658,7 +674,7 @@ func RunPostScript(ctx context.Context, script string, info PostContext) error {
 			"status":       info.Status,
 			"at":           time.Now().Format(time.RFC3339),
 		}
-		_, err := SendWebhooks(ctx, []string{script}, payload)
+		_, err := sendWebhooks(ctx, []string{script}, payload, pol)
 		return err
 	}
 
@@ -727,7 +743,29 @@ func RunPostScript(ctx context.Context, script string, info PostContext) error {
 
 // SendWebhooks 向 urls 发送 POST application/json 回调，只允许 http/https。
 // 超时 15s，不携带任务敏感请求头；返回 2xx 成功条数。若一条都未成功且有目标则返回 error。
+// 独立调用时按环境变量判断 SSRF 策略；引擎内部走 sendWebhooks（与任务/引擎的 SSRF 配置一致）。
 func SendWebhooks(ctx context.Context, urls []string, payload map[string]any) (int, error) {
+	return sendWebhooks(ctx, urls, payload, defaultPostSSRFPolicy())
+}
+
+// webhookRedirectCheck 校验重定向目标（供 CheckRedirect 使用）：禁止非 http(s)、限制次数，
+// 并在 SSRF 防护启用时对每一跳重新做内网/回环/元数据检查（防公网地址重定向到内网）。
+func webhookRedirectCheck(req *http.Request, via []*http.Request, pol postSSRFPolicy) error {
+	if len(via) >= 5 {
+		return errors.New("webhook 重定向次数过多")
+	}
+	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+		return errors.New("webhook 重定向仅允许 http/https")
+	}
+	if !pol.allowPrivate {
+		if err := checkSSRFURL(req.Context(), req.URL, pol.allowPrivate, pol.allowLoopback); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sendWebhooks(ctx context.Context, urls []string, payload map[string]any, pol postSSRFPolicy) (int, error) {
 	if len(urls) == 0 {
 		return 0, nil
 	}
@@ -737,15 +775,11 @@ func SendWebhooks(ctx context.Context, urls []string, payload map[string]any) (i
 	}
 	client := &http.Client{
 		Timeout: webhookTimeout,
+		// SSRF 防护启用时使用带过滤的拨号器（与 HTTP 下载一致，按解析后的 IP 拦截 DNS 重绑定）。
+		Transport: &http.Transport{DialContext: safeDialContext(pol.allowPrivate, pol.allowLoopback, "")},
 		// 禁止跟随重定向到非 http(s) 或携带额外信息；限制最多 5 次
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("webhook 重定向次数过多")
-			}
-			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-				return errors.New("webhook 重定向仅允许 http/https")
-			}
-			return nil
+			return webhookRedirectCheck(req, via, pol)
 		},
 	}
 
@@ -764,6 +798,13 @@ func SendWebhooks(ctx context.Context, urls []string, payload map[string]any) (i
 		}
 		validTargets++
 		reqCtx, cancel := context.WithTimeout(ctx, webhookTimeout)
+		if !pol.allowPrivate {
+			if serr := checkSSRFURL(reqCtx, u, pol.allowPrivate, pol.allowLoopback); serr != nil {
+				cancel()
+				errs = append(errs, fmt.Sprintf("POST %s 被 SSRF 防护拒绝: %v", u.Host, serr))
+				continue
+			}
+		}
 		req, rerr := http.NewRequestWithContext(reqCtx, http.MethodPost, raw, bytes.NewReader(body))
 		if rerr != nil {
 			cancel()
@@ -803,6 +844,18 @@ func SendWebhooks(ctx context.Context, urls []string, payload map[string]any) (i
 // 调用方应将 err 与 status 记入 task.PostStatus / task.ExtractedDir，可自行决定是否把任务
 // 标记为 failed（Lead 当前在 engine.run 中标记 failed，但不会删除已落盘文件）。
 func RunPostProcess(ctx context.Context, task *Task) (extractedDir string, status string, err error) {
+	return runPostProcess(ctx, task, defaultPostSSRFPolicy())
+}
+
+// runPostProcess 用引擎当前的 SSRF 策略执行后处理：webhook / 脚本 URL 与 HTTP 下载共用同一策略，
+// 开启 blockPrivateNetwork 时同样拦截内网/回环/元数据地址（含重定向目标）。
+func (e *Engine) runPostProcess(ctx context.Context, task *Task) (string, string, error) {
+	allowPrivate := allowPrivateNetwork(e, task.Options)
+	return runPostProcess(ctx, task, postSSRFPolicy{allowPrivate: allowPrivate, allowLoopback: allowPrivate || originLoopback(task.Options.originHost)})
+}
+
+// runPostProcess 是 RunPostProcess 的内部实现；pol 为 webhook/脚本 URL 的 SSRF 策略。
+func runPostProcess(ctx context.Context, task *Task, pol postSSRFPolicy) (extractedDir string, status string, err error) {
 	if task == nil {
 		return "", "任务为空", errors.New("nil task")
 	}
@@ -861,7 +914,7 @@ func RunPostProcess(ctx context.Context, task *Task) (extractedDir string, statu
 			ExtractedDir: extractedDir,
 			Status:       "completed",
 		}
-		if serr := RunPostScript(ctx, opts.PostScript, pinfo); serr != nil {
+		if serr := runPostScript(ctx, opts.PostScript, pinfo, pol); serr != nil {
 			msg := "脚本失败: " + serr.Error()
 			if len(notes) > 0 {
 				msg = strings.Join(notes, "；") + "；" + msg
@@ -916,7 +969,7 @@ func RunPostProcess(ctx context.Context, task *Task) (extractedDir string, statu
 		if len(task.Files) > 0 {
 			payload["files"] = task.Files
 		}
-		n, werr := SendWebhooks(ctx, opts.Webhooks, payload)
+		n, werr := sendWebhooks(ctx, opts.Webhooks, payload, pol)
 		if werr != nil {
 			msg := fmt.Sprintf("Webhook 失败: %v", werr)
 			if len(notes) > 0 {

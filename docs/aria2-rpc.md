@@ -6,8 +6,10 @@
 > - `tts-kernel serve`：NDJSON op `rpc-start` / `rpc-status` / `rpc-stop`（插件用 `chunk_download_rpc` 工具）；
 > - `tts-kernel mcp`：MCP 工具 `rpc`（`chunk_download_rpc` / `aria2` 别名）。
 >
-> 默认只监听 `127.0.0.1:6800`；MCP/NDJSON 入口对非回环监听强制要求 `secret`（fail-closed）。
-> 安全加固：只允许回环 `Origin`、非回环 `Host` 且无 secret 时拒绝、JSONP 回调名校验、CORS 不再 `*`。
+> 默认只监听 `127.0.0.1:6800`；**所有入口**（独立 `tts-kernel rpc`、MCP/NDJSON 按需启停）在启动阶段强制要求：
+> 非回环监听必须提供 `secret`（fail-closed），空 secret 只允许回环监听。
+> 安全加固：只允许回环 `Origin`、配置 secret 后每个请求必须带 `token:<secret>`、JSONP 回调名校验且只允许真实回环连接
+> （`RemoteAddr`）、CORS 不再 `*`；**不再用客户端可伪造的 `Host` 头判断请求是否来自远程**。
 
 ## 启动
 
@@ -16,7 +18,7 @@ tts-kernel rpc --listen 127.0.0.1:6800 --secret <可选> --state ~/.dsh/tts-kern
 ```
 
 - 端点：`POST http://127.0.0.1:6800/jsonrpc`（JSON-RPC 2.0，支持批量数组；也支持 GET 查询参数与 `jsoncallback` JSONP）
-- 鉴权：`--secret` 对应 aria2 的 `--rpc-secret`，每个请求第一个参数为 `token:<secret>`；不设则不校验
+- 鉴权：`--secret` 对应 aria2 的 `--rpc-secret`，每个请求第一个参数为 `token:<secret>`；不设则不校验（仅允许回环监听；非回环监听 + 空 secret 会在启动时直接报错退出）
 - 与 `serve` 互不干扰：两者是不同的子命令/进程；不要用同一个 `--state` 目录同时跑两个进程（状态文件会互相覆盖）
 
 ### 从 NDJSON serve 启动（插件）

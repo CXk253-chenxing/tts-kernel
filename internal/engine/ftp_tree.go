@@ -126,8 +126,8 @@ type ftpTreeEntry struct {
 }
 
 // dialFTPTree 复用 ftp.go 的 dialFTPWithTLS（支持 FTPES / FTPS 与 FTPSInsecure）。
-func dialFTPTree(ctx context.Context, u *url.URL, insecure bool) (*ftp.ServerConn, error) {
-	return dialFTPWithTLS(ctx, u, insecure)
+func dialFTPTree(ctx context.Context, u *url.URL, insecure bool, allowPrivate, allowLoopback bool) (*ftp.ServerConn, error) {
+	return dialFTPWithTLS(ctx, u, insecure, allowPrivate, allowLoopback)
 }
 
 // probeFTPDirKind 判断 remotePath 是目录还是单个文件。
@@ -176,7 +176,8 @@ func resolveFTPTreeEntries(ctx context.Context, rawURL string, opts Options) ([]
 	if u.Hostname() == "" {
 		return nil, fmt.Errorf("FTP URL 缺少主机名")
 	}
-	conn, err := dialFTPTree(ctx, u, opts.FTPSInsecure)
+	allowPrivate := optionsAllowPrivateNetwork(opts)
+	conn, err := dialFTPTree(ctx, u, opts.FTPSInsecure, allowPrivate, allowPrivate || originLoopback(opts.originHost))
 	if err != nil {
 		return nil, fmt.Errorf("连接 FTP 失败: %w", err)
 	}

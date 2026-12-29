@@ -151,7 +151,10 @@ type Task struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	StartedAt     *time.Time `json:"startedAt,omitempty"`
 	CompletedAt   *time.Time `json:"completedAt,omitempty"`
-	ExtractedDir  string     `json:"extractedDir,omitempty"` // 自动解压产物目录
+	// ProbeMs：下载开始前的探测耗时（主源/镜像探测 + H1/H2 测速），单位毫秒。
+	// 不属于传输时间：总下载时间 = 完成时间 - 开始时间 - ProbeMs。
+	ProbeMs      int64  `json:"probeMs,omitempty"`
+	ExtractedDir string `json:"extractedDir,omitempty"` // 自动解压产物目录
 	// ExtractedOwned：解压目录是否为本次解压新建（false = 复用预先存在的目录）。
 	// 只有 owned 的目录才能在删除任务文件时整目录删除，避免误删用户原有文件。
 	ExtractedOwned bool   `json:"extractedOwned,omitempty"`
