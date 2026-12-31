@@ -13,3 +13,20 @@ dist/
 
 # 本地自检/优化文档（不推 GitHub、不发布）
 docs/local/
+
+# 形式化验证构建产物（Coq / TLA+）
+formal/coq/*.vo
+formal/coq/*.vos
+formal/coq/*.vok
+formal/coq/*.glob
+formal/coq/.*.aux
+formal/coq/*.lia.cache
+formal/coq/*.nia.cache
+formal/tla/*.out
+formal/tla/*.st
+formal/tla/states/
+formal/tla/*_TTrace_*
+formal/tools/*.out
+formal/harness/range/bin/
+formal/harness/range/*.json.orig
+formal/harness/range/__pycache__/

@@ -1,0 +1,171 @@
+name: formal
+
+# 形式化验证：Coq 证明 + TLA+ 模型检查 + 实现对照 + 差分测试
+#
+# 与主 CI（若有）相互独立：任何一项失败都会阻止合并，
+# 目的是保证「证明陈述的性质」与「实现真实行为」不会悄悄漂移。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'internal/**'
+      - 'formal/**'
+      - '.github/workflows/formal.yml'
+  pull_request:
+    paths:
+      - 'internal/**'
+      - 'formal/**'
+      - '.github/workflows/formal.yml'
+  workflow_dispatch:
+
+jobs:
+  coq:
+    name: Coq 证明（无公理依赖）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Coq
+        uses: coq-community/coq-action@v1
+        with:
+          coq: '8.18'
+
+      - name: 编译并检查公理依赖
+        run: |
+          set -euo pipefail
+          cd formal/coq
+          for v in *.v; do
+            echo "::group::coqc $v"
+            coqc -Q . "" "$v"
+            echo "::endgroup::"
+          done
+
+      - name: Print Assumptions 检查（必须全部 Closed under the global context）
+        run: |
+          set -euo pipefail
+          cd formal/coq
+          for v in *.v; do
+            mod="${v%.v}"
+            out="/tmp/assump-$mod.v"
+            {
+              echo "Require Import $mod."
+              grep -oE '^(Theorem|Lemma|Corollary|Proposition) +[A-Za-z_][A-Za-z0-9_'"'"']*' "$v" \
+                | awk '{print $2}' | sort -u | while read -r th; do
+                echo "Print Assumptions $th."
+              done
+            } > "$out"
+            echo "::group::assumptions $mod"
+            coqc -Q . "" "$out" | tee "/tmp/assump-$mod.log"
+            echo "::endgroup::"
+            if grep -q "Axioms:" "/tmp/assump-$mod.log"; then
+              echo "::error::模块 $mod 存在公理依赖"
+              exit 1
+            fi
+          done
+
+      - name: 禁止 Admitted / admit / Axiom
+        run: |
+          set -euo pipefail
+          if grep -nE '\b(Admitted|admit|Axiom|Parameter|Hypothesis)\b' formal/coq/*.v; then
+            echo "::error::形式化证明中不允许出现 Admitted/admit/Axiom"
+            exit 1
+          fi
+
+  tla:
+    name: TLA+ 模型检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Java 与 TLA+ 工具
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq default-jre-headless
+          curl -fsSL -o /tmp/tla2tools.jar \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "TLA_JAR=/tmp/tla2tools.jar" >> "$GITHUB_ENV"
+
+      - name: TLC 模型检查
+        run: |
+          set -euo pipefail
+          cd formal/tla
+          for spec in *.tla; do
+            mod="${spec%.tla}"
+            cfgargs=()
+            [ -f "$mod.cfg" ] && cfgargs=(-config "$mod.cfg")
+            echo "::group::TLC $mod"
+            java -cp "$TLA_JAR" tlc2.TLC -deadlock "${cfgargs[@]}" -metadir "/tmp/tlc-$mod" "$mod" | tee "/tmp/tlc-$mod.log"
+            echo "::endgroup::"
+            if ! grep -q "No error has been found" "/tmp/tlc-$mod.log"; then
+              echo "::error::TLA+ 模块 $mod 模型检查未通过"
+              exit 1
+            fi
+          done
+
+  harness:
+    name: 实现对照 + 差分测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: 安装 Z3 与 Python
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 z3
+          python3 --version
+          z3 --version
+
+      - name: Go 实现对照（Coq 定理 ↔ 真实实现）
+        run: |
+          set -euo pipefail
+          go run ./formal/harness/segments
+          go run ./formal/harness/paths
+
+      - name: Content-Range 差分（Go ↔ Python ↔ Z3）
+        run: |
+          set -euo pipefail
+          cd formal/harness/range
+          python3 run_diff.py
+
+      - name: Z3 差分等价性
+        run: |
+          set -euo pipefail
+          z3 formal/tools/range_diff.smt2 | tee /tmp/range_diff.log
+          if ! grep -q unsat /tmp/range_diff.log; then
+            echo "::error::Z3 未证明模型判定与规格恒等"
+            exit 1
+          fi
+
+  suite:
+    name: 全套（run-all.sh）
+    runs-on: ubuntu-latest
+    needs: [coq, tla, harness]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq default-jre-headless python3 z3
+          curl -fsSL -o /tmp/tla2tools.jar \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "TLA_JAR=/tmp/tla2tools.jar" >> "$GITHUB_ENV"
+
+      - uses: coq-community/coq-action@v1
+        with:
+          coq: '8.18'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: 运行 formal/run-all.sh --strict
+        run: ./formal/run-all.sh --strict
