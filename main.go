@@ -143,9 +143,11 @@ func cmdFetch(args []string) int {
 	retries := fs.Int("retries", 3, "retries per segment")
 	stateDir := fs.String("state", defaultStateDir(), "state dir")
 	asJSON := fs.Bool("json", false, "NDJSON events")
-	proxy := fs.String("proxy", "", "proxy url")
+	proxy := fs.String("proxy", "", "proxy url (http/https/socks5/socks5h)")
 	headers := headerFlag{}
 	fs.Var(&headers, "header", "custom header k:v (repeatable)")
+	cookiesFile := fs.String("cookies", "", "Netscape cookie file to send with the task")
+	saveCookies := fs.String("save-cookies", "", "write cookies seen during the task to this Netscape file")
 	ua := fs.String("user-agent", "", "user agent")
 	priority := fs.Int("priority", 0, "queue priority")
 	maxConcurrent := fs.Int("max-concurrent", 0, "max concurrent tasks")
@@ -281,6 +283,7 @@ func cmdFetch(args []string) int {
 		Connections: taskConns, MinSegmentSize: taskMinSeg, SpeedLimit: *rate,
 		SHA256: *sha, Retries: *retries, Dir: *dir, Name: *name,
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
+		Cookies: *cookiesFile, SaveCookies: *saveCookies,
 		VerifyResume: *verifyResume, Mirrors: mirrors,
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
@@ -1012,6 +1015,7 @@ var serveBinaryFields = map[string]bool{
 var optionsAllowedFields = map[string]bool{
 	"connections": true, "minSegmentSize": true, "speedLimit": true, "sha256": true, "retries": true,
 	"dir": true, "name": true, "headers": true, "proxy": true, "userAgent": true, "priority": true,
+	"cookies": true, "saveCookies": true,
 	"verifyResume": true, "mirrors": true, "checksum": true, "timeoutMs": true, "cleanupOnFailure": true,
 	"autoMirror": true, "btPeers": true, "btListenPort": true, "autoProxy": true, "btFiles": true,
 	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "btUpload": true, "ed2kServers": true, "ed2kDhtNodes": true,
@@ -1129,7 +1133,7 @@ func cmdRPC(args []string) int {
 
 func cmdDetect(args []string) int {
 	fs := flag.NewFlagSet("detect", flag.ContinueOnError)
-	proxy := fs.String("proxy", "", "proxy url")
+	proxy := fs.String("proxy", "", "proxy url (http/https/socks5/socks5h)")
 	headers := headerFlag{}
 	fs.Var(&headers, "header", "custom header k:v")
 	ua := fs.String("user-agent", "", "user agent")

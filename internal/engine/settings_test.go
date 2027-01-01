@@ -140,7 +140,7 @@ func TestSettingsRuntimeSwitchesAndAllowHTML(t *testing.T) {
 		{"minSegmentSize", 1},
 		{"httpMode", "h4"},
 		{"muxMode", "bad"},
-		{"proxy", "socks5://x"},
+		{"proxy", "socks4://x"},
 		{"allowHTML", "maybe"},
 	} {
 		if err := eng.SetSetting(tc.key, tc.val); err == nil {
@@ -179,5 +179,14 @@ func TestSettingsRuntimeSwitchesAndAllowHTML(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, done2.Name))
 	if !bytes.Equal(got, html) {
 		t.Fatalf("HTML 内容不匹配: %q", got)
+	}
+}
+
+func TestSettingsAllowsSOCKS5Proxy(t *testing.T) {
+	eng := New(t.TempDir(), nil)
+	for _, p := range []string{"socks5://127.0.0.1:1080", "socks5h://user:pass@127.0.0.1:1080"} {
+		if err := eng.SetSetting("proxy", p); err != nil {
+			t.Fatalf("SetSetting(proxy=%q): %v", p, err)
+		}
 	}
 }

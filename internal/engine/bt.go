@@ -123,7 +123,12 @@ func (e *Engine) downloadTorrent(ctx context.Context, ts *taskState, opts Option
 			// 本地 .torrent（file:// 或绝对路径）：避免把种子二进制通过 JSON/base64 传递
 			data, derr = os.ReadFile(p)
 		} else {
-			data, derr = e.fetchSmall(ctx, rawURL, opts, e.clientFor(opts))
+			btClient, finishCookies, cerr := e.clientWithCookies(opts)
+			if cerr != nil {
+				return cerr
+			}
+			data, derr = e.fetchSmall(ctx, rawURL, opts, btClient)
+			finishCookies()
 		}
 		if derr != nil {
 			return derr

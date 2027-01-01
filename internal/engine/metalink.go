@@ -114,7 +114,11 @@ func (e *Engine) AddMetalink(ctx context.Context, rawURL string, opts Options) (
 				opts.originScheme = strings.ToLower(u.Scheme)
 			}
 		}
-		client := e.clientFor(opts)
+		client, finishCookies, cerr := e.clientWithCookies(opts)
+		if cerr != nil {
+			return nil, cerr
+		}
+		defer finishCookies()
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if rerr != nil {
 			return nil, rerr

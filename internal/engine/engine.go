@@ -70,6 +70,7 @@ type Engine struct {
 
 	clientMu sync.Mutex
 	clients  map[string]*http.Client
+	cookieMu sync.Mutex // SaveCookies 原子写串行化（同一引擎内并发任务不互相覆盖）
 
 	// allowedDirRoots 是下载目录白名单（真实路径比较，见 checkAllowedDir）。
 	allowedDirRoots []string

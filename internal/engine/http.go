@@ -2,7 +2,6 @@ package engine
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -202,6 +201,7 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	if useH3 {
 		rt = newH3Pool(tr, allowPrivate, allowLoopback, h3Count, h3Tune)
 	}
+	rt = &decompressTransport{next: rt}
 	client := withRedirectPolicy(&http.Client{Transport: rt})
 	e.clientMu.Lock()
 	if e.clients == nil {
@@ -420,8 +420,8 @@ func (e *Engine) probe(ctx context.Context, rawURL string, opts Options, client 
 		}
 		info.SupportsRange = true
 		info.Total = total
-		if info.ContentEncoding == "gzip" || info.ContentEncoding == "x-gzip" {
-			// Range 与 Content-Encoding 同时出现时无法按段解压：强制走单流，整体解压
+		if isCompressedEncoding(info.ContentEncoding) {
+			// Range 与任意传输压缩（gzip/br/zstd）同时出现时无法按段解压：强制走单流，整体解压
 			info.SupportsRange = false
 		}
 	case resp.StatusCode == http.StatusOK:
@@ -485,25 +485,6 @@ func (e *Engine) sniffHTMLPrefix(ctx context.Context, rawURL string, opts Option
 	return data, strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))), true
 }
 
-// decodeHTMLPrefix 把 gzip/x-gzip 压缩的嗅探前缀解压成明文（前缀可能不完整；能解多少解多少）。
-func decodeHTMLPrefix(prefix []byte, encoding string) []byte {
-	encoding = strings.ToLower(strings.TrimSpace(encoding))
-	if encoding != "gzip" && encoding != "x-gzip" {
-		return prefix
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(prefix))
-	if err != nil {
-		return prefix
-	}
-	defer gz.Close()
-	out, _ := io.ReadAll(io.LimitReader(gz, 512))
-	if len(out) == 0 {
-		return prefix
-	}
-	return out
-}
-
-// isHTMLResponse 判断响应是否为网页 HTML（Content-Type 或前缀特征）。
 func isHTMLResponse(contentType string, prefix []byte) bool {
 	ct := strings.ToLower(strings.TrimSpace(contentType))
 	if i := strings.IndexByte(ct, ';'); i >= 0 {
@@ -911,7 +892,11 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	}
 
 	defer markProbeDone() // HTTP 探测若中途失败提前 return，也记录本次探测已花费的时间，不留旧值
-	client := e.clientFor(opts)
+	client, finishCookies, err := e.clientWithCookies(opts)
+	if err != nil {
+		return err
+	}
+	defer finishCookies()
 	ts.mu.Lock()
 	ts.client = client
 	ts.mu.Unlock()
@@ -1778,19 +1763,20 @@ func (e *Engine) downloadSingle(ctx context.Context, ts *taskState, fh *os.File)
 	if resp.StatusCode != http.StatusOK {
 		return &httpStatusError{status: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
-	// 单流下载遇到 Content-Encoding: gzip（服务器无视 Accept-Encoding: identity）时要解压；
+	// 单流下载遇到 Content-Encoding（服务器无视 Accept-Encoding: identity）时要解压；
 	// 此时 Content-Length 是压缩后长度，不能拿来做“下载完成”大小校验，进度/总大小以解压后为准。
 	body := io.Reader(resp.Body)
 	compressed := false
-	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
-	case "gzip", "x-gzip":
-		gz, gzerr := gzip.NewReader(resp.Body)
-		if gzerr != nil {
-			return retryable("解压 gzip 响应失败: %v", gzerr)
+	if enc := strings.TrimSpace(resp.Header.Get("Content-Encoding")); isCompressedEncoding(enc) {
+		dec, ok, derr := wrapDecompressedBody(resp.Body, enc)
+		if derr != nil {
+			return retryable("解压 %s 响应失败: %v", enc, derr)
 		}
-		defer gz.Close()
-		body = gz
-		compressed = true
+		if ok {
+			body = dec
+			compressed = true
+			defer dec.Close()
+		}
 	}
 	if compressed {
 		ts.mu.Lock()

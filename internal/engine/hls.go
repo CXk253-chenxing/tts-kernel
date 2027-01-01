@@ -250,7 +250,11 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	client := e.clientFor(opts)
+	client, finishCookies, err := e.clientWithCookies(opts)
+	if err != nil {
+		return err
+	}
+	defer finishCookies()
 	ts.mu.Lock()
 	ts.client = client
 	ts.mu.Unlock()

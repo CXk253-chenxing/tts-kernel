@@ -59,7 +59,7 @@ func SupportedSettings() map[string]SettingSpec {
 		"minSegmentSize":      {Type: "int", Description: "新任务默认最小分片字节（默认 512KiB）"},
 		"httpMode":            {Type: "string", Description: "新任务默认 HTTP 协议（h3=优先 HTTP/3，失败回退 h1/h2）", Values: []string{"auto", "h1", "h2", "h3"}},
 		"muxMode":             {Type: "string", Description: "新任务默认 DASH 合并模式", Values: []string{"auto", "purego", "ffmpeg", "none"}},
-		"proxy":               {Type: "string", Description: "新任务默认代理 URL（http/https）"},
+		"proxy":               {Type: "string", Description: "新任务默认代理 URL（http/https/socks5/socks5h）"},
 		"autoProxy":           {Type: "bool", Description: "新任务默认境外走代理、境内直连"},
 		"resolver":            {Type: "string", Description: "新任务默认解析器", Values: []string{"auto", "ytdlp", "js", "command", "none"}},
 		"jsRuntime":           {Type: "string", Description: "新任务默认 JS 解析运行环境", Values: []string{"auto", "goja", "node"}},
@@ -395,8 +395,8 @@ func normalizeSettingValue(key string, value any, spec SettingSpec) (any, error)
 		}
 		if key == "proxy" && s != "" {
 			u, err := url.Parse(s)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-				return nil, fmt.Errorf("proxy 必须是 http:// 或 https:// URL")
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") || u.Hostname() == "" {
+				return nil, fmt.Errorf("proxy 必须是 http://、https://、socks5:// 或 socks5h:// URL")
 			}
 		}
 		return s, nil

@@ -233,14 +233,27 @@ func TestHTTP3HTTPURLFallsBackToH1(t *testing.T) {
 func TestHTTP3DisabledWithProxy(t *testing.T) {
 	eng := New(t.TempDir(), nil)
 	h3Client := eng.clientFor(Options{HTTPMode: "h3"})
-	if _, ok := h3Client.Transport.(*h3Pool); !ok {
-		t.Fatalf("h3 模式应使用 h3Pool，got %T", h3Client.Transport)
+	pool, ok := h3Client.Transport.(*h3Pool)
+	if !ok {
+		// decompressTransport 包在 h3Pool 外面
+		if dt, isDT := h3Client.Transport.(*decompressTransport); isDT {
+			pool, ok = dt.next.(*h3Pool)
+		}
+	}
+	if !ok || pool == nil {
+		t.Fatalf("h3 模式应使用 h3Pool（可能包在 decompressTransport 内），got %T", h3Client.Transport)
 	}
 	if h3Client == eng.clientFor(Options{}) {
 		t.Fatal("h3 与默认 h1 client 不应复用")
 	}
 	proxyClient := eng.clientFor(Options{HTTPMode: "h3", Proxy: "http://127.0.0.1:8888"})
-	if _, ok := proxyClient.Transport.(*h3Pool); ok {
+	var rt http.RoundTripper = proxyClient.Transport
+	for i := 0; i < 3; i++ {
+		if dt, isDT := rt.(*decompressTransport); isDT {
+			rt = dt.next
+		}
+	}
+	if _, isPool := rt.(*h3Pool); isPool {
 		t.Fatal("配置代理时不应启用 h3Pool")
 	}
 }

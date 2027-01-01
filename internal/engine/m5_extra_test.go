@@ -167,8 +167,8 @@ func TestClientForCachesBySecurityKey(t *testing.T) {
 func TestAutoProxyRouting(t *testing.T) {
 	eng := NewWithConfig(t.TempDir(), Config{OverseasHosts: []string{"example.com", "github.com"}}, nil)
 	c := eng.clientFor(Options{Proxy: "http://127.0.0.1:8888", AutoProxy: true})
-	tr, ok := c.Transport.(*http.Transport)
-	if !ok {
+	tr := unwrapRoundTripper(c.Transport)
+	if tr == nil {
 		t.Fatal("no transport")
 	}
 	mk := func(raw string) *http.Request {
@@ -185,7 +185,10 @@ func TestAutoProxyRouting(t *testing.T) {
 		t.Fatal("proxy host itself must be direct")
 	}
 	c2 := eng.clientFor(Options{Proxy: "http://127.0.0.1:8888"})
-	tr2 := c2.Transport.(*http.Transport)
+	tr2 := unwrapRoundTripper(c2.Transport)
+	if tr2 == nil {
+		t.Fatal("no transport")
+	}
 	if u, _ := tr2.Proxy(mk("https://npmmirror.com/x")); u == nil {
 		t.Fatal("non-auto proxy should proxy everything")
 	}
