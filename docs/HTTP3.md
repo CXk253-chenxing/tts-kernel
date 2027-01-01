@@ -84,3 +84,33 @@ HTTP/3 跑在 QUIC（UDP）上，TLS 1.3 内置在握手层：
 - 不使用 BBR：quic-go v0.67.0 的 QUIC 拥塞控制是 NewReno/Prague，不是 TCP BBR。
 - 不保证所有 CDN 都支持 HTTP/3；不支持时自动回退，首次尝试会付出一次握手超时（5s），之后该 host 5 分钟内直接回退。
 - 镜像条带化（多镜像同时分片）仍未实现；h3 只是单个源的传输协议选择。
+
+## 8. 本地弱网基准（用户态模拟）
+
+命令：
+
+```bash
+TTS_H3_BENCH=1 go test -count=1 -run TestHTTP3WeakNetworkBenchmark -v -timeout 10m ./internal/engine
+```
+
+环境：2MiB 文件、`connections=4`、`minSegmentSize=128KiB`；同一源站同时监听 TCP（h1/h2）与 UDP（h3）。
+容器内没有 `CAP_NET_ADMIN`/`tc`，用用户态模拟：
+
+- **带宽**：源站所有响应体共享 500KB/s（4Mbps）限速器；
+- **延迟**：TCP/UDP 代理每个方向增加 40ms（RTT≈80ms）；
+- **丢包**：h3 在下行真实丢弃 1% UDP 包；TCP 无 raw socket 权限，用近似模型（按 1200B 段、1% 概率给该 TCP 连接加 100ms 重传停顿；h1 的 4 条连接独立，h2 的 4 条 stream 共用同一连接，会互相阻塞）。
+
+最近一次结果（每格 3 次取中位数，wall 为任务总耗时）：
+
+| 场景 | h1 | h2 | h3（applied=h3） |
+|---|---|---|---|
+| 基线（无延迟/限速/丢包） | 0.04s | 0.04s | 0.06s |
+| RTT 80ms + 4Mbps | 4.48s | 4.51s | 4.49s |
+| RTT 80ms + 4Mbps + 1% 丢包 | 4.48s | 6.48s | 7.67s |
+
+解读（重要，别过度外推）：
+
+- 干净/单纯带宽受限时，h3 与 h1/h2 基本持平；小文件上 QUIC 握手开销让 h3 明显更慢（0.06s vs 0.04s）。
+- 在 **1% 丢包**下，这次模拟里 h3 反而比 h1/h2 慢：当前实现是**单条 QUIC 连接 + quic-go 的 NewReno**（没有 BBR），丢包会降低整条连接拥塞窗口；h1 用 4 条 TCP 连接可以分摊丢包，h2 单连接 HoL 最明显（6.48s），h3 也受单连接 CC 影响（7.67s）。
+- TCP 丢包是近似模型（固定 100ms 停顿、没有真实 cwnd/RTO 退避），h3 丢包是真实 UDP 丢包；**这不是真实内核 TCP 对比**。真实弱网（尤其移动网络）需要真机/真实网络复测；如果要在高丢包下让 h3 有优势，后续可考虑多条 QUIC 连接、换拥塞控制或调整流控窗口。
+- 结论：`httpMode: "h3"` 保持显式 opt-in 是合理的；目前不建议在丢包环境下默认启用。
