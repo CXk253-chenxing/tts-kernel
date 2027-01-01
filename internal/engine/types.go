@@ -48,6 +48,10 @@ type Options struct {
 	ED2KNodesDatURL          string            `json:"ed2kNodesDatURL,omitempty"`          // 默认 upd.emule-security.org/nodes.dat
 	MaxBandwidth             int64             `json:"maxBandwidth,omitempty"`             // HLS 选码率/DASH 选表示时的带宽上限（bps，0=最高）
 	HTTPMode                 string            `json:"httpMode,omitempty"`                 // HTTP 协议：空/auto=按测速自动选 H1/H2，h2=强制 HTTP/2，h1=强制 HTTP/1.1，h3=优先 HTTP/3（QUIC，失败回退 h1/h2）
+	H3Connections            int               `json:"h3Connections,omitempty"`            // HTTP/3 每 host 并行 QUIC 连接数：0=自动 min(4, connections)，1=单连接（关闭多连接），2..16=显式
+	H3CongestionControl      string            `json:"h3CongestionControl,omitempty"`      // HTTP/3 拥塞控制（默认关闭=NewReno；可选 newreno / prague〔实验性，需 ECN〕；quic-go 无 BBR）
+	H3MaxStreamWindow        int64             `json:"h3MaxStreamWindow,omitempty"`        // HTTP/3 最大 stream 接收窗口（字节；0=quic-go 默认 6MiB）
+	H3MaxConnWindow          int64             `json:"h3MaxConnWindow,omitempty"`          // HTTP/3 最大连接接收窗口（字节；0=quic-go 默认 15MiB）
 	SSHHostKey               string            `json:"sshHostKey,omitempty"`               // SFTP 主机公钥（authorized_keys 行 / SHA256 指纹）
 	SSHKnownHosts            string            `json:"sshKnownHosts,omitempty"`            // known_hosts 路径（默认 ~/.ssh/known_hosts）
 	SSHInsecureIgnoreHostKey bool              `json:"sshInsecureIgnoreHostKey,omitempty"` // 显式关闭 SFTP 主机密钥校验（不推荐，仅测试）

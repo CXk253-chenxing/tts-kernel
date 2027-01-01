@@ -107,12 +107,16 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	// HTTP/3 仅显式 h3 且未配置代理时启用：quic-go 的 http3.Transport 不支持 HTTP 代理，
 	// 配了代理（含 autoProxy）就整体走 h1/h2，避免请求绕过代理直连 QUIC。
 	useH3 := mode == "h3" && opts.Proxy == ""
+	h3Count := h3ConnectionCount(opts)
+	h3Tune := h3TuningFromOptions(opts)
 	allowPrivate := allowPrivateNetwork(e, opts)
 	// 回环源任务允许回环（及其子请求/重定向回到回环），公网源任务重定向/子请求到回环仍会被 SSRF 拦截。
 	allowLoopback := allowPrivate || originLoopback(opts.originHost)
 	// 跨任务复用 Transport/Client：批量/顺序小文件不再每个任务都新建连接池和 TLS 会话，
 	// 可复用已有连接与 TLS session ticket。缓存键覆盖所有影响安全策略/路由的选项。
-	cacheKey := fmt.Sprintf("h2=%v|h3=%v|priv=%v|loop=%v|proxy=%s|auto=%v", useH2, useH3, allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy)
+	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v",
+		useH2, useH3, h3Count, h3Tune.congestion, h3Tune.maxStreamWindow, h3Tune.maxConnWindow,
+		allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy)
 	if opts.AutoProxy {
 		cacheKey += "|overseas=" + strings.Join(e.overseasHosts, ",")
 	}
@@ -196,7 +200,7 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	}
 	var rt http.RoundTripper = tr
 	if useH3 {
-		rt = newH3Transport(tr, allowPrivate, allowLoopback)
+		rt = newH3Pool(tr, allowPrivate, allowLoopback, h3Count, h3Tune)
 	}
 	client := withRedirectPolicy(&http.Client{Transport: rt})
 	e.clientMu.Lock()

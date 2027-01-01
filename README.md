@@ -26,6 +26,8 @@
 
 - **显式开启**：`httpMode: "h3"`（CLI `--http3`、插件/NDJSON/MCP 的 `httpMode`、`tts-kernel config set httpMode h3`）；`auto` 仍只在 H1/H2 间测速选择，不会默认走 QUIC。
 - **适用条件**：仅 `https://`、未配置代理、服务端支持 HTTP/3；否则自动回退 HTTP/1.1（`http2: true` 时回退 HTTP/2）。
+- **多连接**：`h3` 模式下默认每 host 并行 `min(4, connections)` 条 QUIC 连接（独立 cwnd/丢包恢复/流控窗口，共享 UDP socket 与失败缓存）；`h3Connections: 1` 关闭多连接，`2..16` 显式指定。多连接用于弱网丢包隔离，代价是握手与服务端连接数。
+- **调优默认关闭**：`h3CongestionControl`（`newreno`/`prague`，quic-go 无 BBR）、`h3MaxStreamWindow`、`h3MaxConnWindow` 不设置即为默认（NewReno + quic-go 默认 6MiB/15MiB 窗口）；下载吞吐主要由服务端拥塞控制决定。
 - **弱网容错**：某 host 的 QUIC 握手/请求失败后 5 分钟内直接走 TCP 回退，不再每个分片都等握手超时；`appliedHttpMode` / `probe.httpProto` 记录实际使用的协议（`h3`/`h2`/`h1`），可据此判断是否真的走成 QUIC。
 - **安全**：与 H1/H2 共用 SSRF 策略（逐请求检查 + 拨号时只连校验通过的 IP，防 DNS 重绑定）；配置代理时不启用 h3（避免绕过代理直连）；TLS 1.3 + 系统根证书默认校验。
 - 详见 [docs/HTTP3.md](docs/HTTP3.md)。

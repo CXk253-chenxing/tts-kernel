@@ -32,6 +32,8 @@
 
 - **Opt-in**: `httpMode: "h3"` (CLI `--http3`, plugin/NDJSON/MCP `httpMode`, `tts-kernel config set httpMode h3`). `auto` still only compares H1/H2 and never switches to QUIC by default.
 - **Conditions**: HTTPS only, no proxy configured, server must support HTTP/3; otherwise it falls back to HTTP/1.1 (or HTTP/2 when `http2: true`).
+- **Multi-connection**: in h3 mode the kernel opens `min(4, connections)` QUIC connections per host by default (independent cwnd/loss recovery/connection flow-control windows; shared UDP socket and host failure cache). `h3Connections: 1` disables pooling, `2..16` sets it explicitly. Pooling isolates loss on weak networks at the cost of extra handshakes and server-side connection count.
+- **Tuning off by default**: `h3CongestionControl` (`newreno`/`prague`; quic-go has no BBR), `h3MaxStreamWindow`, `h3MaxConnWindow`; leaving them unset means NewReno + quic-go defaults (6MiB/15MiB). Download throughput is mainly governed by the server/CDN congestion control.
 - **Weak-network tolerance**: after a host fails over QUIC, h3 is skipped for that host for 5 minutes and requests go straight to TCP, instead of waiting for a handshake timeout on every segment. `appliedHttpMode` / `probe.httpProto` record the protocol actually used (`h3`/`h2`/`h1`).
 - **Security**: same SSRF policy as H1/H2 (per-request check + dial only validated IPs, preventing DNS rebinding); h3 is disabled when a proxy is configured (never bypasses the proxy); TLS 1.3 with system roots and default verification.
 - See [docs/HTTP3.md](docs/HTTP3.md) (Chinese).

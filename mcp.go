@@ -738,6 +738,10 @@ func mcpToolDefinitions() []map[string]any {
 			"allowPrivateNetwork": map[string]any{"type": "boolean", "description": "允许内网/回环（默认 false）"},
 			"allowHTML":           map[string]any{"type": "boolean", "description": "允许下载 HTML 页面（默认 false）"},
 			"httpMode":            map[string]any{"type": "string", "enum": []string{"auto", "h1", "h2", "h3"}, "description": "HTTP 协议：auto（自动测速选 H1/H2）/ h1 / h2 / h3（优先 HTTP/3 QUIC，失败回退 h1/h2；需 HTTPS 且未配代理）"},
+			"h3Connections":       map[string]any{"type": "integer", "description": "HTTP/3 每 host 并行 QUIC 连接数（0/省略=自动 min(4,connections)，1=单连接，2..16=显式）"},
+			"h3CongestionControl": map[string]any{"type": "string", "enum": []string{"newreno", "prague"}, "description": "HTTP/3 拥塞控制（默认关闭=NewReno；prague 为实验性、需 ECN；quic-go 无 BBR）"},
+			"h3MaxStreamWindow":   map[string]any{"type": "integer", "description": "HTTP/3 最大 stream 接收窗口（字节；0/省略=quic-go 默认 6MiB；默认关闭此项调优）"},
+			"h3MaxConnWindow":     map[string]any{"type": "integer", "description": "HTTP/3 最大连接接收窗口（字节；0/省略=quic-go 默认 15MiB；默认关闭此项调优）"},
 		},
 		"additionalProperties": true,
 	}

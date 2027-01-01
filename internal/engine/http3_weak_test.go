@@ -361,7 +361,7 @@ func udpWriter(pc *net.UDPConn, ch <-chan udpPkt) {
 	}
 }
 
-func runWeakBenchTask(t *testing.T, url, mode string, payload []byte) (time.Duration, *Task, error) {
+func runWeakBenchTask(t *testing.T, url, mode string, h3Conns int, payload []byte) (time.Duration, *Task, error) {
 	t.Helper()
 	eng := New(t.TempDir(), nil)
 	dir := t.TempDir()
@@ -370,7 +370,7 @@ func runWeakBenchTask(t *testing.T, url, mode string, payload []byte) (time.Dura
 	start := time.Now()
 	task, err := eng.Add(url, Options{
 		Dir: dir, Name: "f.bin", Connections: 4, MinSegmentSize: 128 << 10,
-		HTTPMode: mode, Retries: 2,
+		HTTPMode: mode, H3Connections: h3Conns, Retries: 2,
 	})
 	if err != nil {
 		return 0, nil, err
@@ -426,10 +426,20 @@ func TestHTTP3WeakNetworkBenchmark(t *testing.T) {
 		{name: "rtt80-4mbps", weak: true, rate: 500_000, imp: tcpImpairment{oneWay: 40 * time.Millisecond}, uimp: udpImpairment{oneWay: 40 * time.Millisecond}},
 		{name: "rtt80-4mbps-1%loss", weak: true, loss: true, rate: 500_000, imp: tcpImpairment{oneWay: 40 * time.Millisecond}, uimp: udpImpairment{oneWay: 40 * time.Millisecond, loss: 0.01}},
 	}
-	modes := []string{"h1", "h2", "h3"}
+	type benchMode struct {
+		name     string
+		httpMode string
+		h3Conns  int
+	}
+	modes := []benchMode{
+		{name: "h1", httpMode: "h1"},
+		{name: "h2", httpMode: "h2"},
+		{name: "h3-1conn", httpMode: "h3", h3Conns: 1},
+		{name: "h3-4conn", httpMode: "h3", h3Conns: 4},
+	}
 
 	fmt.Printf("\nHTTP/3 弱网基准：文件 %.1f MiB，connections=4，minSegmentSize=128KiB，每格 %d 次取中位数\n", float64(size)/(1<<20), runs)
-	fmt.Printf("%-22s %-3s %10s %10s %10s %10s  %s\n", "profile", "mode", "wall", "downloadMs", "probeMs", "MiB/s", "applied")
+	fmt.Printf("%-22s %-8s %10s %10s %10s %10s  %s\n", "profile", "mode", "wall", "downloadMs", "probeMs", "MiB/s", "applied")
 	for _, p := range profiles {
 		tcpAddr := originTCP
 		udpAddr := originTCP
@@ -437,9 +447,9 @@ func TestHTTP3WeakNetworkBenchmark(t *testing.T) {
 			tcpAddr = startTCPProxy(t, originTCP, p.imp)
 			udpAddr = startUDPProxy(t, originUDP, p.uimp)
 		}
-		for _, mode := range modes {
+		for _, m := range modes {
 			url := "https://" + tcpAddr + "/f.bin"
-			if mode == "h3" {
+			if m.httpMode == "h3" {
 				url = "https://" + udpAddr + "/f.bin"
 			}
 			var walls, dls, probes []time.Duration
@@ -455,11 +465,11 @@ func TestHTTP3WeakNetworkBenchmark(t *testing.T) {
 				var done *Task
 				var err error
 				for attempt := 0; attempt < 3; attempt++ {
-					elapsed, done, err = runWeakBenchTask(t, url, mode, payload)
+					elapsed, done, err = runWeakBenchTask(t, url, m.httpMode, m.h3Conns, payload)
 					if err == nil {
 						break
 					}
-					if mode == "h3" {
+					if m.httpMode == "h3" {
 						// 弱网丢包可能让 QUIC 握手失败；重试一次该轮，不计入中位数。
 						time.Sleep(200 * time.Millisecond)
 						continue
@@ -467,7 +477,7 @@ func TestHTTP3WeakNetworkBenchmark(t *testing.T) {
 					break
 				}
 				if err != nil {
-					t.Fatalf("profile=%s mode=%s run=%d: %v", p.name, mode, i, err)
+					t.Fatalf("profile=%s mode=%s run=%d: %v", p.name, m.name, i, err)
 				}
 				walls = append(walls, elapsed)
 				dls = append(dls, time.Duration(done.DownloadMs)*time.Millisecond)
@@ -478,7 +488,7 @@ func TestHTTP3WeakNetworkBenchmark(t *testing.T) {
 			dl := medianDuration(dls)
 			pr := medianDuration(probes)
 			mibps := float64(size) / (1 << 20) / wall.Seconds()
-			fmt.Printf("%-22s %-3s %9.2fs %9dms %9dms %9.2f  %s  tcpStalls=%d\n", p.name, mode, wall.Seconds(), dl.Milliseconds(), pr.Milliseconds(), mibps, applied, tcpLoss.stalls.Load())
+			fmt.Printf("%-22s %-8s %9.2fs %9dms %9dms %9.2f  %s  tcpStalls=%d\n", p.name, m.name, wall.Seconds(), dl.Milliseconds(), pr.Milliseconds(), mibps, applied, tcpLoss.stalls.Load())
 		}
 	}
 }

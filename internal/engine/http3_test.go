@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -45,6 +46,33 @@ func startH3TestServer(t *testing.T, handler http.Handler) string {
 		_ = pc.Close()
 	})
 	return "https://" + pc.LocalAddr().String()
+}
+
+// startH3TestServerConnCount 与 startH3TestServer 相同，但统计实际建立的 QUIC 连接数。
+func startH3TestServerConnCount(t *testing.T, handler http.Handler) (string, *atomic.Int64) {
+	t.Helper()
+	tlsSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := tlsSrv.TLS.Certificates[0]
+	tlsSrv.Close()
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Skipf("UDP 不可用: %v", err)
+	}
+	var conns atomic.Int64
+	srv := &http3.Server{
+		Handler:   handler,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
+		ConnContext: func(ctx context.Context, c *quic.Conn) context.Context {
+			conns.Add(1)
+			return ctx
+		},
+	}
+	go func() { _ = srv.Serve(pc) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = pc.Close()
+	})
+	return "https://" + pc.LocalAddr().String(), &conns
 }
 
 func h3RangeHandler(payload []byte, sawH3 *atomic.Bool) http.Handler {
@@ -205,15 +233,15 @@ func TestHTTP3HTTPURLFallsBackToH1(t *testing.T) {
 func TestHTTP3DisabledWithProxy(t *testing.T) {
 	eng := New(t.TempDir(), nil)
 	h3Client := eng.clientFor(Options{HTTPMode: "h3"})
-	if _, ok := h3Client.Transport.(*h3Transport); !ok {
-		t.Fatalf("h3 模式应使用 h3Transport，got %T", h3Client.Transport)
+	if _, ok := h3Client.Transport.(*h3Pool); !ok {
+		t.Fatalf("h3 模式应使用 h3Pool，got %T", h3Client.Transport)
 	}
 	if h3Client == eng.clientFor(Options{}) {
 		t.Fatal("h3 与默认 h1 client 不应复用")
 	}
 	proxyClient := eng.clientFor(Options{HTTPMode: "h3", Proxy: "http://127.0.0.1:8888"})
-	if _, ok := proxyClient.Transport.(*h3Transport); ok {
-		t.Fatal("配置代理时不应启用 h3Transport")
+	if _, ok := proxyClient.Transport.(*h3Pool); ok {
+		t.Fatal("配置代理时不应启用 h3Pool")
 	}
 }
 
@@ -242,7 +270,7 @@ func TestHTTP3SSRFGuard(t *testing.T) {
 func TestHTTP3HostFailureCache(t *testing.T) {
 	tr := newH3Transport(http1Transport, true, true)
 	now := time.Unix(1_700_000_000, 0)
-	tr.now = func() time.Time { return now }
+	tr.health.now = func() time.Time { return now }
 	host := "example.com:443"
 	if tr.hostFailed(host) {
 		t.Fatal("初始不应标记失败")
@@ -258,5 +286,88 @@ func TestHTTP3HostFailureCache(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	if tr.hostFailed(host) {
 		t.Fatal("TTL 过期后应重新尝试 h3")
+	}
+}
+
+func TestH3ConnectionCount(t *testing.T) {
+	cases := []struct {
+		opts Options
+		want int
+	}{
+		{Options{}, 4},
+		{Options{Connections: 2}, 2},
+		{Options{Connections: 16}, 4},
+		{Options{H3Connections: 1}, 1},
+		{Options{H3Connections: 8}, 8},
+		{Options{H3Connections: 99}, 16},
+		{Options{H3Connections: -1, Connections: 1}, 1},
+	}
+	for _, tc := range cases {
+		if got := h3ConnectionCount(tc.opts); got != tc.want {
+			t.Errorf("h3ConnectionCount(%+v) = %d, want %d", tc.opts, got, tc.want)
+		}
+	}
+}
+
+func TestH3TuningConfig(t *testing.T) {
+	def := h3TuningFromOptions(Options{}).quicConfig()
+	if def.CongestionControl != quic.CongestionControlNewReno {
+		t.Fatalf("默认拥塞控制应为 NewReno，got %v", def.CongestionControl)
+	}
+	if def.MaxStreamReceiveWindow != 0 || def.MaxConnectionReceiveWindow != 0 {
+		t.Fatalf("默认流控窗口应交给 quic-go 默认值，got %d/%d", def.MaxStreamReceiveWindow, def.MaxConnectionReceiveWindow)
+	}
+	tuned := h3TuningFromOptions(Options{
+		H3CongestionControl: "prague",
+		H3MaxStreamWindow:   8 << 20,
+		H3MaxConnWindow:     64 << 20,
+	}).quicConfig()
+	if tuned.CongestionControl != quic.CongestionControlPrague {
+		t.Fatalf("prague 未生效：%v", tuned.CongestionControl)
+	}
+	if tuned.MaxStreamReceiveWindow != 8<<20 || tuned.MaxConnectionReceiveWindow != 64<<20 {
+		t.Fatalf("流控窗口未生效：%d/%d", tuned.MaxStreamReceiveWindow, tuned.MaxConnectionReceiveWindow)
+	}
+	unknown := h3TuningFromOptions(Options{H3CongestionControl: "bbr"}).quicConfig()
+	if unknown.CongestionControl != quic.CongestionControlNewReno {
+		t.Fatalf("未知拥塞控制应回退 NewReno，got %v", unknown.CongestionControl)
+	}
+}
+
+// 多连接：H3Connections=3 时应实际建立多条 QUIC 连接（不是只在一个 connection 上多开 stream）。
+func TestHTTP3PoolOpensMultipleQUICConnections(t *testing.T) {
+	withH3InsecureTLS(t)
+	payload := makePayload(2 << 20)
+	url, conns := startH3TestServerConnCount(t, h3RangeHandler(payload, nil))
+	eng := New(t.TempDir(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	task, err := eng.Add(url+"/f.bin", Options{
+		Dir: dir, Name: "f.bin", Connections: 4, MinSegmentSize: 64 << 10,
+		HTTPMode: "h3", H3Connections: 3,
+	})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	done, err := eng.Wait(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if done.Status != StatusCompleted {
+		t.Fatalf("status=%s err=%s", done.Status, done.Error)
+	}
+	if done.AppliedHTTPMode != "h3" {
+		t.Fatalf("appliedHttpMode=%q want h3", done.AppliedHTTPMode)
+	}
+	if n := conns.Load(); n < 2 {
+		t.Fatalf("期望至少 2 条 QUIC 连接，实际 %d", n)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "f.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("payload mismatch")
 	}
 }

@@ -165,6 +165,10 @@ func cmdFetch(args []string) int {
 	http2 := fs.Bool("http2", false, "force HTTP/2")
 	http1 := fs.Bool("http1", false, "force HTTP/1.1 (default: auto pick by small-sample speed test)")
 	http3 := fs.Bool("http3", false, "prefer HTTP/3 (QUIC; HTTPS only, falls back to HTTP/1.1/2 on failure)")
+	h3Conns := fs.Int("h3-connections", 0, "parallel HTTP/3 QUIC connections per host (0=auto min(4,connections), 1=single, 2..16)")
+	h3CC := fs.String("h3-congestion-control", "", "HTTP/3 congestion control: newreno (default) | prague (experimental, needs ECN)")
+	h3StreamWin := fs.Int64("h3-max-stream-window", 0, "HTTP/3 max stream receive window bytes (0=quic-go default 6MiB)")
+	h3ConnWin := fs.Int64("h3-max-conn-window", 0, "HTTP/3 max connection receive window bytes (0=quic-go default 15MiB)")
 	maxBW := fs.Int64("max-bandwidth", 0, "HLS variant / DASH representation bandwidth cap in bps (0 = highest)")
 	autoMirror := fs.Bool("mirror-auto", false, "auto-generate mirror candidates from --mirror-prefix")
 	prefixFlag := mirrorFlag{}
@@ -282,6 +286,7 @@ func cmdFetch(args []string) int {
 		AutoProxy: *autoProxy,
 		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime, BTUpload: *btUpload,
 		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2, *http3), MaxBandwidth: *maxBW,
+		H3Connections: *h3Conns, H3CongestionControl: *h3CC, H3MaxStreamWindow: *h3StreamWin, H3MaxConnWindow: *h3ConnWin,
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
 		AllowPrivateNetwork: *fetchAllowPrivate, BlockPrivateNetwork: *fetchBlockPrivate, AllowHTML: *fetchAllowHTML,
 		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
@@ -1011,6 +1016,7 @@ var optionsAllowedFields = map[string]bool{
 	"autoMirror": true, "btPeers": true, "btListenPort": true, "autoProxy": true, "btFiles": true,
 	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "btUpload": true, "ed2kServers": true, "ed2kDhtNodes": true,
 	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
+	"h3Connections": true, "h3CongestionControl": true, "h3MaxStreamWindow": true, "h3MaxConnWindow": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
 	"jsRuntime": true, "nodePath": true,
