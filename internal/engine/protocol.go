@@ -36,7 +36,7 @@ type ProtocolStatus struct {
 
 // protocolCatalog 是「计划支持/已支持」的协议清单（M1 只实现了 HTTP(S)，其余是预留位）。
 var protocolCatalog = []ProtocolStatus{
-	{ProtocolHTTP, true, "HTTP/1.1 + HTTP/2（分片、续传、限速、校验）"},
+	{ProtocolHTTP, true, "HTTP/1.1 + HTTP/2 + HTTP/3（h3 可选，QUIC；分片、续传、限速、校验）"},
 	{ProtocolHTTPS, true, "同 HTTP"},
 	{ProtocolFTP, true, "FTP（单连接 + REST 续传，支持目录树/递归）"},
 	{ProtocolFTPS, true, "FTPES / FTP over explicit TLS（AUTH TLS + PROT P 控制与数据加密）"},
@@ -174,6 +174,7 @@ func (e *Engine) ProbeURL(ctx context.Context, rawURL string, opts Options, clie
 // ProbeSummary 是给 MCP 等外部接口用的导出探测摘要（probeInfo 本身不导出）。
 type ProbeSummary struct {
 	Protocol      Protocol `json:"protocol"`
+	HTTPProto     string   `json:"httpProto,omitempty"` // 实际使用的 HTTP 协议：h1/h2/h3
 	Total         int64    `json:"total"`
 	SupportsRange bool     `json:"supportsRange"`
 	ETag          string   `json:"etag,omitempty"`
@@ -191,6 +192,7 @@ func (e *Engine) ProbeSummary(ctx context.Context, rawURL string, opts Options) 
 	}
 	out := &ProbeSummary{Protocol: DetectProtocol(rawURL)}
 	if info != nil {
+		out.HTTPProto = info.HTTPProto
 		out.Total, out.SupportsRange, out.ETag, out.LastModified = info.Total, info.SupportsRange, info.ETag, info.LastModified
 		out.FileName, out.ContentType, out.IsHTML = info.FileName, info.ContentType, info.IsHTML
 	}

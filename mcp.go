@@ -737,6 +737,7 @@ func mcpToolDefinitions() []map[string]any {
 			"btFiles":             map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "BT 只下这些文件下标"},
 			"allowPrivateNetwork": map[string]any{"type": "boolean", "description": "允许内网/回环（默认 false）"},
 			"allowHTML":           map[string]any{"type": "boolean", "description": "允许下载 HTML 页面（默认 false）"},
+			"httpMode":            map[string]any{"type": "string", "enum": []string{"auto", "h1", "h2", "h3"}, "description": "HTTP 协议：auto（自动测速选 H1/H2）/ h1 / h2 / h3（优先 HTTP/3 QUIC，失败回退 h1/h2；需 HTTPS 且未配代理）"},
 		},
 		"additionalProperties": true,
 	}

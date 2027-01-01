@@ -45,7 +45,7 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `status`（`list` / `chunk_download_status`） | 任务列表；传 `id` 返回单个任务 |
 | `wait`（`chunk_download_wait`） | 等待任务完成（含后处理），`timeoutMs` 默认 120s，上限 600s |
 | `control`（`chunk_download_control`） | `pause` / `resume` / `cancel` / `retry` / `remove` / `limit` / `pauseAll` / `resumeAll` / `clear`；`limit` 可带 `id` 做任务级限速，否则全局；`remove` 只移除内核记录，不删磁盘文件 |
-| `probe`（`chunk_download_probe`） | 协议/大小/Range/ETag/文件名/Content-Type/是否 HTML；支持 `headers`、`userAgent`、`allowPrivateNetwork`、`blockPrivateNetwork` |
+| `probe`（`chunk_download_probe`） | 协议/大小/Range/ETag/文件名/Content-Type/是否 HTML/实际 HTTP 协议（`httpProto`: `h1`/`h2`/`h3`）；支持 `headers`、`userAgent`、`httpMode`、`allowPrivateNetwork`、`blockPrivateNetwork` |
 | `resolve`（`chunk_download_resolve`） | 只解析不下载（视频页/播放列表/网盘分享/FTP 目录树/递归网页）；返回 `items`、`sharePage` 提示；敏感请求头脱敏 |
 | `bt`（`chunk_download_bt`） | BT 任务 tracker/peer/分片/流量/分享率统计；`detail=true` 附明细 |
 | `verify`（`chunk_download_verify`） | 校验本地文件：`path` + `checksum`（裸 hex / `algo:hex` / SRI） |
@@ -70,7 +70,7 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `hostLimit` | int | 每 host 最大连接数（1~1024；立即生效并重置 host 信号量） |
 | `connections` | int | 新任务默认并发连接数（1~64，默认 16） |
 | `minSegmentSize` | int | 新任务默认最小分片字节（16KiB~1GiB，默认 512KiB） |
-| `httpMode` | `auto`/`h1`/`h2` | 新任务默认 HTTP 协议（`auto` 仅对 HTTPS 且 ≥32MiB 的文件做 H1/H2 小样本测速，同一 host 结论缓存复用；小文件直接跳过测速） |
+| `httpMode` | `auto`/`h1`/`h2`/`h3` | 新任务默认 HTTP 协议（`auto` 仅对 HTTPS 且 ≥32MiB 的文件做 H1/H2 小样本测速，同一 host 结论缓存复用；小文件直接跳过测速；`h3` 优先 HTTP/3/QUIC，仅 HTTPS、未配代理时启用，失败自动回退 h1/h2） |
 | `muxMode` | `auto`/`purego`/`ffmpeg`/`none` | 新任务 DASH 合并默认模式 |
 | `proxy` | string | 新任务默认代理（http/https URL） |
 | `autoProxy` | bool | 新任务默认境外走代理、境内直连 |

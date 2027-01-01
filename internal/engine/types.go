@@ -47,7 +47,7 @@ type Options struct {
 	ED2KServerMetURL         string            `json:"ed2kServerMetURL,omitempty"`         // 默认 upd.emule-security.org/server.met
 	ED2KNodesDatURL          string            `json:"ed2kNodesDatURL,omitempty"`          // 默认 upd.emule-security.org/nodes.dat
 	MaxBandwidth             int64             `json:"maxBandwidth,omitempty"`             // HLS 选码率/DASH 选表示时的带宽上限（bps，0=最高）
-	HTTPMode                 string            `json:"httpMode,omitempty"`                 // HTTP 协议：空/auto=按测速自动选，h2=强制 HTTP/2，h1=强制 HTTP/1.1
+	HTTPMode                 string            `json:"httpMode,omitempty"`                 // HTTP 协议：空/auto=按测速自动选 H1/H2，h2=强制 HTTP/2，h1=强制 HTTP/1.1，h3=优先 HTTP/3（QUIC，失败回退 h1/h2）
 	SSHHostKey               string            `json:"sshHostKey,omitempty"`               // SFTP 主机公钥（authorized_keys 行 / SHA256 指纹）
 	SSHKnownHosts            string            `json:"sshKnownHosts,omitempty"`            // known_hosts 路径（默认 ~/.ssh/known_hosts）
 	SSHInsecureIgnoreHostKey bool              `json:"sshInsecureIgnoreHostKey,omitempty"` // 显式关闭 SFTP 主机密钥校验（不推荐，仅测试）
@@ -157,8 +157,9 @@ type Task struct {
 	// DownloadMs：最近一次运行的数据传输阶段耗时（毫秒），不含探测阶段、文件准备/续传校验、
 	// 排队/暂停间隔与后处理。直接用它衡量“下载耗时”，不要用 CompletedAt-StartedAt 推算。
 	DownloadMs int64 `json:"downloadMs,omitempty"`
-	// AppliedHTTPMode：最近一次运行实际选用的 HTTP 协议（"h1"/"h2"），仅展示用；
-	// 不写回 Options.HTTPMode，避免把自动测速结果持久化成显式选择、导致续传/重试永远不再自动选协议。
+	// AppliedHTTPMode：最近一次运行实际选用的 HTTP 协议（"h1"/"h2"/"h3"），仅展示用；
+	// 不写回 Options.HTTPMode，避免把自动测速/回退结果持久化成显式选择、导致续传/重试永远不再自动选协议。
+	// h3 模式下记录探测请求实际使用的协议（QUIC 失败回退时为 h1/h2）。
 	AppliedHTTPMode string `json:"appliedHttpMode,omitempty"`
 	ExtractedDir    string `json:"extractedDir,omitempty"` // 自动解压产物目录
 	// ExtractedOwned：解压目录是否为本次解压新建（false = 复用预先存在的目录）。

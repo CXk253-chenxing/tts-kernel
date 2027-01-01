@@ -138,7 +138,7 @@ func TestSettingsRuntimeSwitchesAndAllowHTML(t *testing.T) {
 		{"hostLimit", 0},
 		{"connections", 100},
 		{"minSegmentSize", 1},
-		{"httpMode", "h3"},
+		{"httpMode", "h4"},
 		{"muxMode", "bad"},
 		{"proxy", "socks5://x"},
 		{"allowHTML", "maybe"},

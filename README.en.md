@@ -17,7 +17,7 @@
 
 ## Features
 
-- **Protocols**: HTTP/HTTPS (auto HTTP/1.1 vs HTTP/2 by a small-sample speed test), FTP/FTPS/FTPES (directory trees, recursive), SFTP, Metalink (`.meta4`), HLS (VOD + live, AES-128 streamed decrypt, quality cap), DASH (SegmentTemplate/List/Base, `$Time$`, parallel A/V tracks, size-based pure-Go/Rust streaming mux with ffmpeg fallback), BitTorrent (`.torrent`/magnet, file selection, seeding, tracker subscriptions, peer/piece stats), ED2K (server.met + KAD).
+- **Protocols**: HTTP/HTTPS (auto HTTP/1.1 vs HTTP/2 by a small-sample speed test; optional **HTTP/3 (QUIC)** via `httpMode: "h3"` / `--http3`, preferred on weak networks with automatic h1/h2 fallback), FTP/FTPS/FTPES (directory trees, recursive), SFTP, Metalink (`.meta4`), HLS (VOD + live, AES-128 streamed decrypt, quality cap), DASH (SegmentTemplate/List/Base, `$Time$`, parallel A/V tracks, size-based pure-Go/Rust streaming mux with ffmpeg fallback), BitTorrent (`.torrent`/magnet, file selection, seeding, tracker subscriptions, peer/piece stats), ED2K (server.met + KAD).
 - **Ranges + resume**: 16 connections by default (1–64), work stealing, resume across restarts, optional per-segment SHA-256 verification (`verifyResume`); FTP multi-connection ranges (single-connection fallback when REST is unavailable).
 - **Mirrors**: latency-sorted mirrors with failover, `autoMirror` prefixes, `githubMirror`/`githubMirrorAuto`, Metalink fallback.
 - **Rate limits & queue**: per-task and global (HTTP family / HLS / DASH / BT), adjustable at runtime; batches up to 50 URLs; priority; timeout/retry/cleanup.
@@ -27,6 +27,14 @@
 - **Runtime switches**: `tts-kernel config` and MCP `config` support `get/set/unset/toggle/reset`, persisted to `stateDir/settings.json`.
 - **Security**: SSRF guard (**off by default**; enable with `blockPrivateNetwork` / `--block-private` to block private/loopback/link-local/cloud-metadata targets, then `allowPrivateNetwork` / `--allow-private` opts back in; covers HTTP redirects, HLS/DASH segments, Metalink mirrors, FTP/FTPS/SFTP targets and Webhook callbacks + redirects), HTML/share-page rejection, filename/path sanitizing, fail-closed allow-lists checked on **real paths** (resolving symlinks of the target dir and all existing parents), symlink rejection, extraction safety, cross-host sensitive-header stripping, aria2 RPC hardening (non-loopback listeners require a secret; the Host header is no longer used for access control). With a proxy the final target is resolved by the proxy, so local SSRF checks cannot guarantee what the proxy resolves; only use trusted proxies in strict mode.
 - **Entry points**: CLI, NDJSON `serve`, MCP stdio, aria2 JSON-RPC compatible layer; MCP/NDJSON can start/stop aria2 endpoints on demand.
+
+## HTTP/3 (QUIC; on main, next release)
+
+- **Opt-in**: `httpMode: "h3"` (CLI `--http3`, plugin/NDJSON/MCP `httpMode`, `tts-kernel config set httpMode h3`). `auto` still only compares H1/H2 and never switches to QUIC by default.
+- **Conditions**: HTTPS only, no proxy configured, server must support HTTP/3; otherwise it falls back to HTTP/1.1 (or HTTP/2 when `http2: true`).
+- **Weak-network tolerance**: after a host fails over QUIC, h3 is skipped for that host for 5 minutes and requests go straight to TCP, instead of waiting for a handshake timeout on every segment. `appliedHttpMode` / `probe.httpProto` record the protocol actually used (`h3`/`h2`/`h1`).
+- **Security**: same SSRF policy as H1/H2 (per-request check + dial only validated IPs, preventing DNS rebinding); h3 is disabled when a proxy is configured (never bypasses the proxy); TLS 1.3 with system roots and default verification.
+- See [docs/HTTP3.md](docs/HTTP3.md) (Chinese).
 
 ## New in v0.6.1
 
@@ -42,7 +50,7 @@ tts-kernel fetch <url> [options]       # download a direct URL
 tts-kernel serve [options]             # NDJSON over stdio (used by the plugin; rpc-start on demand)
 tts-kernel mcp [options]               # MCP stdio (independent; rpc tool can start/stop aria2 RPC)
 tts-kernel rpc [options]               # aria2 JSON-RPC compatible layer (HTTP /jsonrpc; standalone process)
-tts-kernel detect <url>                # protocol probe (JSON: protocol/size/Range/ETag/filename)
+tts-kernel detect <url> [--http-mode auto|h1|h2|h3]  # protocol probe (JSON: protocol/size/Range/ETag/filename/httpProto)
 tts-kernel resolve <url> [options]     # resolve only (yt-dlp / JS / command / FTP tree / HTTP recursion)
 tts-kernel protocols                   # list protocol support
 tts-kernel extensions                  # list registered extensions (--extension loads manifests)

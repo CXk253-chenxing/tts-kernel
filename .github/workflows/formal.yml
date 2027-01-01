@@ -11,11 +11,15 @@ on:
     paths:
       - 'internal/**'
       - 'formal/**'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/formal.yml'
   pull_request:
     paths:
       - 'internal/**'
       - 'formal/**'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/formal.yml'
   workflow_dispatch:
 
@@ -112,7 +116,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26.12'
 
       - name: 安装 Z3 与 Python
         run: |
@@ -165,7 +169,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26.12'
 
       - name: 运行 formal/run-all.sh --strict
         run: ./formal/run-all.sh --strict

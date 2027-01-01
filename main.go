@@ -164,6 +164,7 @@ func cmdFetch(args []string) int {
 	btSeedTime := fs.Int64("seed-time", 0, "max seeding time in ms (0 = no time limit)")
 	http2 := fs.Bool("http2", false, "force HTTP/2")
 	http1 := fs.Bool("http1", false, "force HTTP/1.1 (default: auto pick by small-sample speed test)")
+	http3 := fs.Bool("http3", false, "prefer HTTP/3 (QUIC; HTTPS only, falls back to HTTP/1.1/2 on failure)")
 	maxBW := fs.Int64("max-bandwidth", 0, "HLS variant / DASH representation bandwidth cap in bps (0 = highest)")
 	autoMirror := fs.Bool("mirror-auto", false, "auto-generate mirror candidates from --mirror-prefix")
 	prefixFlag := mirrorFlag{}
@@ -280,7 +281,7 @@ func cmdFetch(args []string) int {
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
 		BTFiles:   parseIndexList(*btFilesFlag), BTSeed: *btSeed, BTSeedRatio: *btSeedRatio, BTSeedTimeMs: *btSeedTime, BTUpload: *btUpload,
-		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2), MaxBandwidth: *maxBW,
+		HTTP2: *http2, HTTPMode: httpModeFlag(*http1, *http2, *http3), MaxBandwidth: *maxBW,
 		Resolver: *resolver, ResolverPath: *resolverPath, ResolverScript: *resolverScript, ResolverCommand: *resolverCommand,
 		AllowPrivateNetwork: *fetchAllowPrivate, BlockPrivateNetwork: *fetchBlockPrivate, AllowHTML: *fetchAllowHTML,
 		Playlist: *playlist, Netdisk: *netdisk, Recursive: *recursive, MaxDepth: *maxDepth, MaxFiles: *maxFiles,
@@ -1129,6 +1130,7 @@ func cmdDetect(args []string) int {
 	stateDir := fs.String("state", defaultStateDir(), "state dir")
 	detectAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
 	detectBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
+	detectHTTPMode := fs.String("http-mode", "", "HTTP protocol: auto|h1|h2|h3 (h3 prefers QUIC, falls back to h1/h2)")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		args = append(append([]string{}, args[1:]...), args[0])
 	}
@@ -1159,7 +1161,7 @@ func cmdDetect(args []string) int {
 	eng := engine.NewWithConfig(*stateDir, engine.Config{AllowPrivateNetwork: *detectAllowPrivate, BlockPrivateNetwork: *detectBlockPrivate}, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	opts := engine.Options{Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, AllowPrivateNetwork: *detectAllowPrivate, BlockPrivateNetwork: *detectBlockPrivate}
+	opts := engine.Options{Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, HTTPMode: *detectHTTPMode, AllowPrivateNetwork: *detectAllowPrivate, BlockPrivateNetwork: *detectBlockPrivate}
 	// ProbeURL 需要 task 的 Options/client，这里直接用 HTTP 探测路径（等价于 add 前的预检）。
 	info, err := eng.ProbeURLWithOptions(ctx, rawURL, opts)
 	if err != nil {
@@ -1171,6 +1173,7 @@ func cmdDetect(args []string) int {
 	}
 	out["total"] = info.Total
 	out["supportsRange"] = info.SupportsRange
+	out["httpProto"] = info.HTTPProto
 	out["etag"] = info.ETag
 	out["lastModified"] = info.LastModified
 	out["fileName"] = info.FileName
@@ -1180,7 +1183,10 @@ func cmdDetect(args []string) int {
 	return 0
 }
 
-func httpModeFlag(http1, http2 bool) string {
+func httpModeFlag(http1, http2, http3 bool) string {
+	if http3 {
+		return "h3"
+	}
 	if http2 {
 		return "h2"
 	}

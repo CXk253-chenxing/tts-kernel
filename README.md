@@ -11,7 +11,7 @@
 
 ## 功能
 
-- **协议**：HTTP/HTTPS（HTTP/1.1 与 HTTP/2 小样本测速自动择优）、FTP/FTPS/FTPES、SFTP、Metalink（`.meta4`）、HLS（VOD + 直播、AES-128 分片流式解密、码率选择）、DASH（SegmentTemplate/List/Base、`$Time$`、音视频双轨并行、按大小自动选择纯 Go/Rust 流式合并、ffmpeg 兜底）、BitTorrent（`.torrent`/magnet、选文件、做种、tracker 订阅）、ED2K（server.met + KAD）。
+- **协议**：HTTP/HTTPS（HTTP/1.1 与 HTTP/2 小样本测速自动择优；可选 **HTTP/3（QUIC）**，`httpMode: "h3"` / `--http3`，弱网优先、失败自动回退 h1/h2）、FTP/FTPS/FTPES、SFTP、Metalink（`.meta4`）、HLS（VOD + 直播、AES-128 分片流式解密、码率选择）、DASH（SegmentTemplate/List/Base、`$Time$`、音视频双轨并行、按大小自动选择纯 Go/Rust 流式合并、ffmpeg 兜底）、BitTorrent（`.torrent`/magnet、选文件、做种、tracker 订阅）、ED2K（server.met + KAD）。
 - **分片与续传**：默认 16 连接（1–64 可调）、工作窃取、断点续传、可选按段 SHA-256 校验（`verifyResume`）；FTP 多连接分段（REST 不支持时回退单连接）。
 - **多源镜像**：探测延迟排序 + 故障切换；`autoMirror` 按前缀生成；`githubMirror`/`githubMirrorAuto`；Metalink 首源失败回退。
 - **限速与队列**：任务级 + 全局（HTTP 系 / HLS / DASH / BT），运行中可热改；批量最多 50 条；优先级；超时/重试/失败清理。
@@ -21,6 +21,14 @@
 - **运行时开关**：`tts-kernel config` 与 MCP `config` 支持 `get/set/unset/toggle/reset`，持久化到 `stateDir/settings.json`。
 - **安全**：SSRF 防护（**默认关闭**，`blockPrivateNetwork` / `--block-private` 可启用：阻止内网/回环/链路本地/云元数据，覆盖 HTTP 重定向、HLS/DASH 分片、Metalink 镜像、FTP/FTPS/SFTP 目标与 Webhook 回调及其重定向；启用后 `allowPrivateNetwork` / `--allow-private` 显式放行）、HTML/分享页拒绝、路径/文件名清洗、白名单 fail-closed 且按**真实路径**校验（解析目标目录及所有已存在父目录的符号链接）、符号链接拒绝、解压安全、跨主机敏感头剥离、aria2 RPC 加固（非回环监听必须 secret，不再用 Host 头做访问控制）。使用代理时最终目标由代理解析，本地 SSRF 检查不能保证代理侧解析结果，严格模式请自行确认代理可信。
 - **入口**：CLI、NDJSON `serve`、MCP stdio、aria2 JSON-RPC 兼容层；MCP/NDJSON 可按需启停 aria2 端点。
+
+## HTTP/3（QUIC，main 上已支持，待下个版本发布）
+
+- **显式开启**：`httpMode: "h3"`（CLI `--http3`、插件/NDJSON/MCP 的 `httpMode`、`tts-kernel config set httpMode h3`）；`auto` 仍只在 H1/H2 间测速选择，不会默认走 QUIC。
+- **适用条件**：仅 `https://`、未配置代理、服务端支持 HTTP/3；否则自动回退 HTTP/1.1（`http2: true` 时回退 HTTP/2）。
+- **弱网容错**：某 host 的 QUIC 握手/请求失败后 5 分钟内直接走 TCP 回退，不再每个分片都等握手超时；`appliedHttpMode` / `probe.httpProto` 记录实际使用的协议（`h3`/`h2`/`h1`），可据此判断是否真的走成 QUIC。
+- **安全**：与 H1/H2 共用 SSRF 策略（逐请求检查 + 拨号时只连校验通过的 IP，防 DNS 重绑定）；配置代理时不启用 h3（避免绕过代理直连）；TLS 1.3 + 系统根证书默认校验。
+- 详见 [docs/HTTP3.md](docs/HTTP3.md)。
 
 ## v0.6.1 更新摘要
 
@@ -36,7 +44,7 @@ tts-kernel fetch <url> [选项]          # 下载一个直链
 tts-kernel serve [选项]                # NDJSON over stdio（插件使用；可按需 rpc-start）
 tts-kernel mcp [选项]                  # MCP stdio（独立入口；可用 rpc 工具启停 aria2 RPC）
 tts-kernel rpc [选项]                  # aria2 JSON-RPC 兼容层（HTTP /jsonrpc；独立进程）
-tts-kernel detect <url>                # 协议探测（JSON：协议/大小/Range/ETag/文件名）
+tts-kernel detect <url> [--http-mode auto|h1|h2|h3]  # 协议探测（JSON：协议/大小/Range/ETag/文件名/httpProto）
 tts-kernel resolve <url> [选项]        # 只解析（yt-dlp / JS / 命令 / FTP 目录树 / 网页递归）
 tts-kernel protocols                   # 列出协议支持状态
 tts-kernel extensions                  # 列出已注册扩展（--extension 加载清单）

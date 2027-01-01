@@ -57,7 +57,7 @@ func SupportedSettings() map[string]SettingSpec {
 		"hostLimit":           {Type: "int", Description: "每个 host 的最大连接数（默认 32）"},
 		"connections":         {Type: "int", Description: "新任务默认并发连接数（1~64，默认 16）"},
 		"minSegmentSize":      {Type: "int", Description: "新任务默认最小分片字节（默认 512KiB）"},
-		"httpMode":            {Type: "string", Description: "新任务默认 HTTP 协议", Values: []string{"auto", "h1", "h2"}},
+		"httpMode":            {Type: "string", Description: "新任务默认 HTTP 协议（h3=优先 HTTP/3，失败回退 h1/h2）", Values: []string{"auto", "h1", "h2", "h3"}},
 		"muxMode":             {Type: "string", Description: "新任务默认 DASH 合并模式", Values: []string{"auto", "purego", "ffmpeg", "none"}},
 		"proxy":               {Type: "string", Description: "新任务默认代理 URL（http/https）"},
 		"autoProxy":           {Type: "bool", Description: "新任务默认境外走代理、境内直连"},

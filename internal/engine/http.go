@@ -94,21 +94,25 @@ func hostMatchesAny(host string, suffixes []string) bool {
 // clientFor 为任务构造 HTTP 客户端（支持代理、SSRF 防护）；无代理时也会克隆 transport 并挂安全拨号/重定向检查。
 // AutoProxy=true 时：境外域名走代理、境内/其它直连（按 Config.OverseasHosts，未配置用默认列表）。
 func (e *Engine) clientFor(opts Options) *http.Client {
-	// HTTPMode: "h2" 强制 HTTP/2，其它（h1 / 空 / auto）走 HTTP/1.1。
-	// 空/auto 时 download() 会先做一次 H1/H2 小样本测速再决定（见 pickHTTP2）。
+	// HTTPMode: "h2" 强制 HTTP/2，"h3" 优先 HTTP/3（失败回退 h1/h2），其它（h1 / 空 / auto）走 HTTP/1.1。
+	// 空/auto 时 download() 会先做一次 H1/H2 小样本测速再决定（见 pickHTTP2）；auto 不包含 h3。
+	mode := strings.ToLower(strings.TrimSpace(opts.HTTPMode))
 	useH2 := opts.HTTP2
-	switch opts.HTTPMode {
+	switch mode {
 	case "h2":
 		useH2 = true
 	case "h1", "auto":
 		useH2 = false
 	}
+	// HTTP/3 仅显式 h3 且未配置代理时启用：quic-go 的 http3.Transport 不支持 HTTP 代理，
+	// 配了代理（含 autoProxy）就整体走 h1/h2，避免请求绕过代理直连 QUIC。
+	useH3 := mode == "h3" && opts.Proxy == ""
 	allowPrivate := allowPrivateNetwork(e, opts)
 	// 回环源任务允许回环（及其子请求/重定向回到回环），公网源任务重定向/子请求到回环仍会被 SSRF 拦截。
 	allowLoopback := allowPrivate || originLoopback(opts.originHost)
 	// 跨任务复用 Transport/Client：批量/顺序小文件不再每个任务都新建连接池和 TLS 会话，
 	// 可复用已有连接与 TLS session ticket。缓存键覆盖所有影响安全策略/路由的选项。
-	cacheKey := fmt.Sprintf("h2=%v|priv=%v|loop=%v|proxy=%s|auto=%v", useH2, allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy)
+	cacheKey := fmt.Sprintf("h2=%v|h3=%v|priv=%v|loop=%v|proxy=%s|auto=%v", useH2, useH3, allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy)
 	if opts.AutoProxy {
 		cacheKey += "|overseas=" + strings.Join(e.overseasHosts, ",")
 	}
@@ -190,7 +194,11 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 			}
 		}
 	}
-	client := withRedirectPolicy(&http.Client{Transport: tr})
+	var rt http.RoundTripper = tr
+	if useH3 {
+		rt = newH3Transport(tr, allowPrivate, allowLoopback)
+	}
+	client := withRedirectPolicy(&http.Client{Transport: rt})
 	e.clientMu.Lock()
 	if e.clients == nil {
 		e.clients = map[string]*http.Client{}
@@ -296,6 +304,7 @@ var http1Transport = func() *http.Transport {
 type probeInfo struct {
 	Total           int64
 	FinalURL        string // 跟随重定向后的最终 URL（用于判断重定向后的协议是否为 HTTPS）
+	HTTPProto       string // 探测响应实际使用的协议："h1"/"h2"/"h3"
 	SupportsRange   bool
 	ETag            string
 	LastModified    string
@@ -390,6 +399,14 @@ func (e *Engine) probe(ctx context.Context, rawURL string, opts Options, client 
 	}
 	if resp.Request != nil && resp.Request.URL != nil {
 		info.FinalURL = resp.Request.URL.String()
+	}
+	switch resp.ProtoMajor {
+	case 3:
+		info.HTTPProto = "h3"
+	case 2:
+		info.HTTPProto = "h2"
+	default:
+		info.HTTPProto = "h1"
 	}
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
@@ -1047,6 +1064,11 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 	ts.task.SupportsRange = info.SupportsRange
 	ts.task.URL = primaryURL
 	ts.task.Mirrors = mirrors
+	if strings.EqualFold(strings.TrimSpace(opts.HTTPMode), "h3") && info.HTTPProto != "" {
+		// h3 是“优先 QUIC、失败回退”：记录本次探测实际使用的协议（h3/h2/h1），
+		// 便于通过 appliedHttpMode 看出是否真的走成了 HTTP/3。
+		ts.task.AppliedHTTPMode = info.HTTPProto
+	}
 	if info.SupportsRange && info.Total > 0 && len(ts.task.Segments) == 0 {
 		ts.task.Segments = PlanSegments(info.Total, opts.Connections, opts.MinSegmentSize)
 	}

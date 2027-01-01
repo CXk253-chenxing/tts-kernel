@@ -1,7 +1,7 @@
 # 构建与接手说明（TTS Kernel）
 
 > **入口**：本文档是 `tts-kernel` 的构建、验证和接手入口。先读 [0. 速查](#0-速查)，再按 [1](#1-分层总览) → [5](#5-构建矩阵) 构建；接口在 [6](#6-接口与命令)，踩坑在 [7](#7-踩过的坑)。
-> 配套文档：[发布页](RELEASE_PAGE.md) · [MCP](mcp.md) · [aria2 RPC](aria2-rpc.md) · [NDJSON 协议](ndjson-protocol.md) · 插件仓库 `docs/BUILDING.md`。
+> 配套文档：[发布页](RELEASE_PAGE.md) · [HTTP/3](HTTP3.md) · [MCP](mcp.md) · [aria2 RPC](aria2-rpc.md) · [NDJSON 协议](ndjson-protocol.md) · 插件仓库 `docs/BUILDING.md`。
 > 当前版本：`tts-kernel` 0.6.1（对应插件 0.6.1+）。
 
 ## 0. 速查
@@ -12,7 +12,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| Go >= 1.26.12（go.mod） | 构建内核（module `tts-kernel`） |
+| Go >= 1.26.12（go.mod） | 构建内核（module `tts-kernel`；HTTP/3 依赖纯 Go 的 `quic-go`，无需 CGO） |
 | Android NDK | 仅 Android 版（CGO / bionic DNS） |
 | Rust stable（可选） | 构建 `dsh-dl-rs`（probe/checksum/verify/mux/decrypt） |
 | `ffmpeg`（可选） | DASH 合并的最后兜底；不安装时使用内置纯 Go/Rust mux |
@@ -71,7 +71,7 @@
 - **任务状态**：`queued` → `downloading` → `completed` / `failed` / `canceled`；后处理期间 `postProcessing` 不算终态。
 - **并发/限速**：`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize` 可来自配置/选项；全局与任务级限速使用令牌桶。
 - **状态持久化**：`stateDir/tasks/*.json`（原子写、节流）；重启可 `--resume` 恢复；`.part` 缺失/截断时整体重下。
-- **协议入口**：HTTP 系（HTTP/HTTPS）、HLS、DASH、FTP/FTPS/FTPES、SFTP、Metalink、BT、ED2K；协议探测在 `detect` / `ProbeURL*`。
+- **协议入口**：HTTP 系（HTTP/HTTPS；可选 HTTP/3/QUIC，见 [HTTP3.md](HTTP3.md)）、HLS、DASH、FTP/FTPS/FTPES、SFTP、Metalink、BT、ED2K；协议探测在 `detect` / `ProbeURL*`。
 - **共享工具**：SSRF（`ssrf.go`）、路径清洗/白名单（`paths.go`）、校验（`checksum.go`）、解压与后处理（`postprocess.go`）、JS 沙箱（`jsruntime.go`）、扩展（`extensions.go`）、解析器（`resolver.go`）。
 
 ## 4. 第 2 层：入口与外部工具
