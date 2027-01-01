@@ -20,7 +20,23 @@ import (
 	"strings"
 )
 
-// ---- 镜像自 internal/engine/segment.go:49-82 ----
+// ---- 镜像自 internal/engine/segment.go（ParseContentRange） ----
+
+func parseRangeUint(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
 
 func parseContentRange(v string) (start, end, total int64, err error) {
 	v = strings.TrimSpace(v)
@@ -34,25 +50,36 @@ func parseContentRange(v string) (start, end, total int64, err error) {
 	}
 	rangePart := parts[0]
 	totalPart := parts[1]
-	if rangePart != "*" {
-		ab := strings.SplitN(rangePart, "-", 2)
-		if len(ab) != 2 {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range %q", v)
-		}
-		start, err = strconv.ParseInt(ab[0], 10, 64)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range start: %w", err)
-		}
-		end, err = strconv.ParseInt(ab[1], 10, 64)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range end: %w", err)
-		}
+	if rangePart == "*" {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q: unsatisfied range */total is not a 206 range", v)
 	}
-	if totalPart != "*" {
-		total, err = strconv.ParseInt(totalPart, 10, 64)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range total: %w", err)
-		}
+	ab := strings.SplitN(rangePart, "-", 2)
+	if len(ab) != 2 {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q", v)
+	}
+	start, ok := parseRangeUint(ab[0])
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range start: %q", ab[0])
+	}
+	end, ok = parseRangeUint(ab[1])
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range end: %q", ab[1])
+	}
+	if start > end {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q: start > end", v)
+	}
+	if totalPart == "*" {
+		return start, end, 0, nil
+	}
+	total, ok = parseRangeUint(totalPart)
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range total: %q", totalPart)
+	}
+	if total <= 0 {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range total: %q must be > 0", totalPart)
+	}
+	if end >= total {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q: end >= total", v)
 	}
 	return start, end, total, nil
 }

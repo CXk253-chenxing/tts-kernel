@@ -11,6 +11,8 @@
 > 安全加固：只允许回环 `Origin`、配置 secret 后**每个请求必须带 `token:<secret>`**（鉴权不依赖 `Host`，伪造
 > `Host: 127.0.0.1` 也不能免 token）；未设 secret 的回环监听额外拒绝非回环 `Host` 与 `Sec-Fetch-Site: cross-site`
 > （防浏览器 DNS rebinding 经无 `Origin` 的 GET/JSONP 调用本地接口并跨域读响应）；JSONP 回调名校验、CORS 不放开。
+> 查询串解析失败（如含裸 `;` 导致 Go `url.ParseQuery` 静默丢段）会直接拒绝：涉及 `jsoncallback` 返回 403，其余 400，
+> 不再把「带非法回调名」的请求当作普通 JSON 放行；token 使用常量时间比较。
 
 ## 启动
 

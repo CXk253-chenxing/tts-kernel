@@ -873,11 +873,11 @@
     {
       "input": "bytes */1000",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
         "end": 0,
-        "total": 1000,
-        "err": null
+        "total": 0,
+        "err": "invalid Content-Range"
       },
       "validate": [
         {
@@ -1047,11 +1047,11 @@
     {
       "input": "bytes */*",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
         "end": 0,
         "total": 0,
-        "err": null
+        "err": "invalid Content-Range"
       },
       "validate": [
         {
@@ -1393,12 +1393,12 @@
       ]
     },
     {
-      "input": "bytes 0-0/0",
+      "input": "bytes 0-0/1",
       "parse": {
         "ok": true,
         "start": 0,
         "end": 0,
-        "total": 0,
+        "total": 1,
         "err": null
       },
       "validate": [
@@ -1567,359 +1567,11 @@
       ]
     },
     {
-      "input": "bytes 0-99/0",
+      "input": "bytes 0-99/100",
       "parse": {
         "ok": true,
         "start": 0,
         "end": 99,
-        "total": 0,
-        "err": null
-      },
-      "validate": [
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 10,
-          "reqEnd": 99,
-          "gotStart": 11,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range start mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 100,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range end mismatch"
-        },
-        {
-          "reqStart": 11,
-          "reqEnd": 99,
-          "gotStart": 12,
-          "gotEnd": 100,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range start mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 900,
-          "wantTotal": 1000,
-          "errKind": "remote size changed"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 100,
-          "gotTotal": 900,
-          "wantTotal": 1000,
-          "errKind": "range end mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 0,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 900,
-          "wantTotal": 0,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 900,
-          "wantTotal": -1,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": -1,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": -1,
-          "wantTotal": -1,
-          "errKind": null
-        },
-        {
-          "reqStart": 5,
-          "reqEnd": 3,
-          "gotStart": 5,
-          "gotEnd": 3,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 5,
-          "reqEnd": 3,
-          "gotStart": 5,
-          "gotEnd": 4,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range end mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 50,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": -1,
-          "reqEnd": 99,
-          "gotStart": -1,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 1,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range start mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 1000,
-          "gotTotal": 0,
-          "wantTotal": 0,
-          "errKind": "range end mismatch"
-        }
-      ]
-    },
-    {
-      "input": "bytes 0-99/-1",
-      "parse": {
-        "ok": true,
-        "start": 0,
-        "end": 99,
-        "total": -1,
-        "err": null
-      },
-      "validate": [
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 10,
-          "reqEnd": 99,
-          "gotStart": 11,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range start mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 100,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range end mismatch"
-        },
-        {
-          "reqStart": 11,
-          "reqEnd": 99,
-          "gotStart": 12,
-          "gotEnd": 100,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range start mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 900,
-          "wantTotal": 1000,
-          "errKind": "remote size changed"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 100,
-          "gotTotal": 900,
-          "wantTotal": 1000,
-          "errKind": "range end mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 0,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 900,
-          "wantTotal": 0,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 900,
-          "wantTotal": -1,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": -1,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": -1,
-          "wantTotal": -1,
-          "errKind": null
-        },
-        {
-          "reqStart": 5,
-          "reqEnd": 3,
-          "gotStart": 5,
-          "gotEnd": 3,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 5,
-          "reqEnd": 3,
-          "gotStart": 5,
-          "gotEnd": 4,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range end mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 50,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": -1,
-          "reqEnd": 99,
-          "gotStart": -1,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": null
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 1,
-          "gotEnd": 99,
-          "gotTotal": 1000,
-          "wantTotal": 1000,
-          "errKind": "range start mismatch"
-        },
-        {
-          "reqStart": 0,
-          "reqEnd": 99,
-          "gotStart": 0,
-          "gotEnd": 1000,
-          "gotTotal": 0,
-          "wantTotal": 0,
-          "errKind": "range end mismatch"
-        }
-      ]
-    },
-    {
-      "input": "bytes 10-5/100",
-      "parse": {
-        "ok": true,
-        "start": 10,
-        "end": 5,
         "total": 100,
         "err": null
       },
@@ -2089,13 +1741,709 @@
       ]
     },
     {
+      "input": "bytes 0-0/0",
+      "parse": {
+        "ok": false,
+        "start": 0,
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range total"
+      },
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "remote size changed"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0,
+          "errKind": "range end mismatch"
+        }
+      ]
+    },
+    {
+      "input": "bytes 0-99/0",
+      "parse": {
+        "ok": false,
+        "start": 0,
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range total"
+      },
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "remote size changed"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0,
+          "errKind": "range end mismatch"
+        }
+      ]
+    },
+    {
+      "input": "bytes 0-99/-1",
+      "parse": {
+        "ok": false,
+        "start": 0,
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range total"
+      },
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "remote size changed"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0,
+          "errKind": "range end mismatch"
+        }
+      ]
+    },
+    {
+      "input": "bytes 10-5/100",
+      "parse": {
+        "ok": false,
+        "start": 0,
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range"
+      },
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "remote size changed"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0,
+          "errKind": "range end mismatch"
+        }
+      ]
+    },
+    {
       "input": "bytes 0--99/1000",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
-        "end": -99,
-        "total": 1000,
-        "err": null
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range end"
       },
       "validate": [
         {
@@ -2439,11 +2787,11 @@
     {
       "input": "bytes 0-99/50",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
-        "end": 99,
-        "total": 50,
-        "err": null
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range"
       },
       "validate": [
         {
@@ -2613,11 +2961,11 @@
     {
       "input": "bytes +5-9/100",
       "parse": {
-        "ok": true,
-        "start": 5,
-        "end": 9,
-        "total": 100,
-        "err": null
+        "ok": false,
+        "start": 0,
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range start"
       },
       "validate": [
         {
@@ -2787,11 +3135,11 @@
     {
       "input": "bytes 0-99/+5",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
-        "end": 99,
-        "total": 5,
-        "err": null
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range total"
       },
       "validate": [
         {
@@ -2965,6 +3313,180 @@
         "start": 1,
         "end": 9,
         "total": 100,
+        "err": null
+      },
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "remote size changed"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range end mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": null
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000,
+          "errKind": "range start mismatch"
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0,
+          "errKind": "range end mismatch"
+        }
+      ]
+    },
+    {
+      "input": "bytes 00-00/0001",
+      "parse": {
+        "ok": true,
+        "start": 0,
+        "end": 0,
+        "total": 1,
         "err": null
       },
       "validate": [
@@ -5919,11 +6441,11 @@
     {
       "input": "bytes 0-99/-9223372036854775808",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
-        "end": 99,
-        "total": -9223372036854775808,
-        "err": null
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range total"
       },
       "validate": [
         {
@@ -6267,11 +6789,11 @@
     {
       "input": "bytes 0-9223372036854775807/9223372036854775807",
       "parse": {
-        "ok": true,
+        "ok": false,
         "start": 0,
-        "end": 9223372036854775807,
-        "total": 9223372036854775807,
-        "err": null
+        "end": 0,
+        "total": 0,
+        "err": "invalid Content-Range"
       },
       "validate": [
         {

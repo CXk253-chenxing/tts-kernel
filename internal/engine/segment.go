@@ -45,7 +45,34 @@ func PlanSegments(total int64, connections int, minSeg int64) []Segment {
 	return segs
 }
 
-// ParseContentRange 解析 "bytes start-end/total"（total 可为 *）。
+// parseRangeUint 解析 Content-Range 里的十进制非负整数：只接受 ASCII 数字。
+// 不接受 '+'、'-'、空白、下划线、0x 等（strconv.ParseInt 会接受 '+' 与符号），
+// 前导零按 RFC 9110 的 1*DIGIT 语法允许；溢出 int64 视为非法。
+func parseRangeUint(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// ParseContentRange 解析 206 响应的 "bytes start-end/total"（total 可为 *）。
+//
+// 校验规则（RFC 9110 §14.4）：
+//   - 起始/结束/总长均为十进制非负整数，仅 ASCII 数字（拒绝 '+'、'-' 等符号）；
+//   - 必须 start <= end；
+//   - total 为 * 时返回 0（合法 total 必 > 0，因此 0 唯一表示「未知总长」）；
+//   - total 不是 * 时必须 > 0，且 end < total；
+//   - "bytes */total"（unsatisfied-range，仅用于 416）不是 206 的部分区间，直接报错，
+//     避免与真实的 "bytes 0-0/total" 混淆。
 func ParseContentRange(v string) (start, end, total int64, err error) {
 	v = strings.TrimSpace(v)
 	if !strings.HasPrefix(v, "bytes ") {
@@ -58,25 +85,37 @@ func ParseContentRange(v string) (start, end, total int64, err error) {
 	}
 	rangePart := parts[0]
 	totalPart := parts[1]
-	if rangePart != "*" {
-		ab := strings.SplitN(rangePart, "-", 2)
-		if len(ab) != 2 {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range %q", v)
-		}
-		start, err = strconv.ParseInt(ab[0], 10, 64)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range start: %w", err)
-		}
-		end, err = strconv.ParseInt(ab[1], 10, 64)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range end: %w", err)
-		}
+	if rangePart == "*" {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q: unsatisfied range */total is not a 206 range", v)
 	}
-	if totalPart != "*" {
-		total, err = strconv.ParseInt(totalPart, 10, 64)
-		if err != nil {
-			return 0, 0, 0, fmt.Errorf("invalid Content-Range total: %w", err)
-		}
+	ab := strings.SplitN(rangePart, "-", 2)
+	if len(ab) != 2 {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q", v)
+	}
+	start, ok := parseRangeUint(ab[0])
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range start: %q", ab[0])
+	}
+	end, ok = parseRangeUint(ab[1])
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range end: %q", ab[1])
+	}
+	if start > end {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q: start > end", v)
+	}
+	if totalPart == "*" {
+		// 未知总长：用 total == 0 表示；合法的 total 必 > 0，不会与真实 0 混淆。
+		return start, end, 0, nil
+	}
+	total, ok = parseRangeUint(totalPart)
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range total: %q", totalPart)
+	}
+	if total <= 0 {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range total: %q must be > 0", totalPart)
+	}
+	if end >= total {
+		return 0, 0, 0, fmt.Errorf("invalid Content-Range %q: end >= total", v)
 	}
 	return start, end, total, nil
 }

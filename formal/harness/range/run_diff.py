@@ -37,16 +37,19 @@ HEADERS = [
     "bytes */1000",
     "bytes */*",
     "bytes 5-5/6",
+    "bytes 0-0/1",
+    "bytes 0-99/100",
     "bytes 0-0/0",
     "bytes 0-99/0",
     "bytes 0-99/-1",
-    "bytes 10-5/100",          # Go 接受 start > end（规格分歧）
-    "bytes 0--99/1000",        # Go 接受负数 end（规格分歧）
+    "bytes 10-5/100",          # start > end -> 拒绝
+    "bytes 0--99/1000",        # 负数 end -> 拒绝
     "bytes -1-99/1000",        # 按 '-' 切分后 start 为空 -> 报错
-    "bytes 0-99/50",           # Go 接受 end >= total（规格分歧）
-    "bytes +5-9/100",          # ParseInt 接受 '+'
-    "bytes 0-99/+5",
-    "bytes 01-09/0100",        # ParseInt 接受前导零
+    "bytes 0-99/50",           # end >= total -> 拒绝
+    "bytes +5-9/100",          # '+' 前缀 -> 拒绝
+    "bytes 0-99/+5",           # '+' 前缀 total -> 拒绝
+    "bytes 01-09/0100",        # 前导零合法（RFC 1*DIGIT）
+    "bytes 00-00/0001",        # 前导零合法
     "bytes 9223372036854775807-9223372036854775807/*",
     "bytes 9223372036854775808-0/1000",       # 上溢
     "bytes 0-99999999999999999999/1000",      # end 上溢

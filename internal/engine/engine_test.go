@@ -39,12 +39,47 @@ func TestPlanSegments(t *testing.T) {
 }
 
 func TestParseContentRange(t *testing.T) {
-	s, e, tot, err := ParseContentRange("bytes 0-99/1000")
-	if err != nil || s != 0 || e != 99 || tot != 1000 {
-		t.Fatalf("parse: %v %d %d %d", err, s, e, tot)
+	// 合法：含前导零（RFC 9110 的 1*DIGIT 允许）与未知总长 "*"
+	valid := []struct {
+		in              string
+		start, end, tot int64
+	}{
+		{"bytes 0-99/1000", 0, 99, 1000},
+		{"bytes 5-5/6", 5, 5, 6},
+		{"bytes 0-99/100", 0, 99, 100},
+		{"bytes 01-09/0100", 1, 9, 100},
+		{"bytes 0-99/*", 0, 99, 0},
+		{"bytes 9223372036854775807-9223372036854775807/*", 9223372036854775807, 9223372036854775807, 0},
 	}
-	if _, _, _, err := ParseContentRange("bogus"); err == nil {
-		t.Fatal("expected error")
+	for _, tc := range valid {
+		s, e, tot, err := ParseContentRange(tc.in)
+		if err != nil || s != tc.start || e != tc.end || tot != tc.tot {
+			t.Fatalf("parse %q = (%d, %d, %d, %v), want (%d, %d, %d, nil)", tc.in, s, e, tot, err, tc.start, tc.end, tc.tot)
+		}
+	}
+	// 非法：区间倒置、负数/符号、end >= total、total 为 0、* 区间（416 专用）等
+	invalid := []string{
+		"bogus",
+		"bytes ",
+		"bytes 0-99",
+		"bytes 10-5/100",   // start > end
+		"bytes 0--99/1000", // 负数 end
+		"bytes 0-99/-1",    // 负数 total
+		"bytes 0-99/0",     // total 必须 > 0
+		"bytes 0-0/0",
+		"bytes 0-99/50",  // end >= total
+		"bytes +5-9/100", // '+' 前缀
+		"bytes 0-99/+5",  // '+' 前缀
+		"bytes */1000",   // unsatisfied-range 不是 206 区间
+		"bytes */*",
+		"bytes 0-99/9223372036854775808",   // 溢出
+		"bytes 9223372036854775808-0/1000", // 溢出
+		"bytes 0- 99/1000",                 // 空白
+	}
+	for _, in := range invalid {
+		if s, e, tot, err := ParseContentRange(in); err == nil {
+			t.Fatalf("parse %q should fail, got (%d, %d, %d)", in, s, e, tot)
+		}
 	}
 	if err := ValidateRange(0, 99, 0, 99, 1000, 1000); err != nil {
 		t.Fatalf("validate: %v", err)

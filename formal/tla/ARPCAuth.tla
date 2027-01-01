@@ -3,22 +3,22 @@
 (* ARPCAuth —— tts-kernel 内嵌 aria2 兼容 JSON-RPC 端点的「鉴权决策表」。   *)
 (*                                                                        *)
 (* 对应 Go 源码（/root/tts-kernel/internal/aria2/rpc.go）：                 *)
-(*   * handleHTTP          rpc.go:188-303   —— 请求流水线（六道闸 + 派发）   *)
-(*   * validateListener    rpc.go:181-186   —— 启动期 fail-closed           *)
-(*   * isLoopbackHostport  rpc.go:125-139   —— Host 回环判定                *)
-(*   * isLoopbackOrigin    rpc.go:142-148   —— Origin 回环判定              *)
-(*   * isLoopbackRemote    rpc.go:152-166   —— TCP 来源回环判定            *)
-(*   * listenerIsLoopback  rpc.go:169-177   —— 监听地址回环判定            *)
-(*   * dispatch            rpc.go:306-328   —— token 校验（params[0]）      *)
-(*   * Handler             rpc.go:117-122   —— /jsonrpc 与 / 共用同一 handler *)
+(*   * handleHTTP          rpc.go:201-331   —— 请求流水线（六道闸 + 派发）   *)
+(*   * validateListener    rpc.go:182-187   —— 启动期 fail-closed           *)
+(*   * isLoopbackHostport  rpc.go:126-141   —— Host 回环判定                *)
+(*   * isLoopbackOrigin    rpc.go:143-151   —— Origin 回环判定              *)
+(*   * isLoopbackRemote    rpc.go:153-168   —— TCP 来源回环判定            *)
+(*   * listenerIsLoopback  rpc.go:170-180   —— 监听地址回环判定            *)
+(*   * dispatch            rpc.go:332-360   —— token 校验（params[0]）      *)
+(*   * Handler             rpc.go:118-123   —— /jsonrpc 与 / 共用同一 handler *)
 (*                                                                        *)
 (* 处理顺序（严格按源码行号递增，先到先拒 / first-deny-wins）：            *)
-(*   G1 rpc.go:189-198  Origin 非空且非回环            → 403 cross-origin   *)
-(*   G2 rpc.go:206-209  Sec-Fetch-Site: cross-site      → 403 cross-site     *)
-(*   G3 rpc.go:210-213  secret=="" 且 Host 非空非回环   → 403 non-loopback   *)
-(*   G4 rpc.go:214-217  OPTIONS                        → 204（不派发）      *)
-(*   G5 rpc.go:218-233  jsoncallback 非法或来源非回环  → 403 invalid cb     *)
-(*   G6 rpc.go:310-320  secret!="" 且 token 不精确匹配  → JSON-RPC Unauthorized *)
+(*   G1 rpc.go:203-210  Origin 非空且非回环            → 403 cross-origin   *)
+(*   G2 rpc.go:219-222  Sec-Fetch-Site: cross-site      → 403 cross-site     *)
+(*   G3 rpc.go:223-226  secret=="" 且 Host 非空非回环   → 403 non-loopback   *)
+(*   G4 rpc.go:227-230  OPTIONS                        → 204（不派发）      *)
+(*   G5 rpc.go:231-258  查询串畸形 / jsoncallback 非法或来源非回环 → 403/400 *)
+(*   G6 rpc.go:336-350  secret!="" 且 token 不精确匹配  → JSON-RPC Unauthorized *)
 (*   否则                                                → dispatch（派发）   *)
 (*                                                                        *)
 (* 建模行为：                                                            *)
@@ -58,7 +58,7 @@
 (*   A3 jsoncallback 抽象成 {无, 合法, 非法字符} 三态；长度上限 64 与字符  *)
 (*      集合在 Go 侧逐字符判定，模型只区分「合法/非法」。                  *)
 (*   A4 token 抽象成 {正确, 错误, 缺失} 三态（相对当前 secret）；源码用    *)
-(*      普通字符串相等比较，不是常量时间比较（见交付报告的差异说明）。      *)
+(*      crypto/subtle.ConstantTimeCompare 做常量时间比较。                  *)
 (*   A5 不建模并发/竞态、不建模 HTTP 解析细节、不建模 dispatch 之后的    *)
 (*      具体方法（addUri/remove/shutdown 等）的业务语义。                  *)
 (*   A6 不建模 TLS：rpc.go 的 handler 跑在明文 HTTP 上，回环监听场景下   *)
@@ -69,8 +69,9 @@
 (*   全部 17 条不变式（Inv 汇总 + 逐条声明于 ARPCAuth.cfg）均成立。        *)
 (*   下列判定表由 Decide()/Expect() 交叉校验，并与 Go 真实 handleHTTP   *)
 (*   的 2916 组 (secret × 7 字段，非法 cb 样本为 "bad(cb)") 差分测试     *)
-(*   逐一吻合；含裸 ";" 的 cb 触发 Go url.ParseQuery 的另一种行为，见     *)
-(*   文末「实施差异」。                                                    *)
+(*   逐一吻合。查询串畸形（如含裸 ";" 导致 url.ParseQuery 失败）时，     *)
+(*   G5 在解析阶段直接拒绝：涉及 jsoncallback 为 403，否则 400；该分支    *)
+(*   不在本模型的 cb 三态抽象内，见文末「实现说明」。                     *)
 (*   优先级 G1→G6→allow 自上而下（先到先拒）；行内「任意」表示不参与       *)
 (*   该闸判定，且前序闸门均已通过。「回环/非回环」指样本是否指向回环。     *)
 (*                                                                        *)
@@ -120,11 +121,12 @@
 (*          ∧ (cb 无 ∨ (cb 合法 ∧ remote 回环))                            *)
 (*   其中 Origin 空/回环 与 Sec-Fetch-Site≠cross-site 是无条件前提。      *)
 (*                                                                        *)
-(*   实施差异（见交付报告，均不违反本模型的不变式）：                     *)
-(*     1) jsoncallback 含裸 ";" 时 Go 的 url.ParseQuery 会整段丢弃该参数， *)
-(*        G5 被跳过（返回 200 纯 JSON、非 JSONP），不产生注入，但「携带   *)
-(*        非法字符的回调名」未触发 403-cb。                                *)
-(*     2) dispatch 用普通字符串 != 比较 token，并非常量时间比较。          *)
+(*   实现说明（与模型的对应关系）：                                        *)
+(*     1) handleHTTP 用 url.ParseQuery 解析查询串并检查 error；畸形查询串  *)
+(*        在 G5 直接拒绝（jsoncallback 相关 → 403，其余 → 400），不再     *)
+(*        静默丢段，因此不会出现「带非法回调名却返回 200 纯 JSON」。       *)
+(*     2) dispatch 用 crypto/subtle.ConstantTimeCompare 比较 "token:"+secret， *)
+(*        行为与模型的 token 三态一致（比较耗时不是模型属性）。            *)
 (***************************************************************************)
 
 EXTENDS Naturals, Sequences, TLC, FiniteSets
@@ -136,28 +138,28 @@ EXTENDS Naturals, Sequences, TLC, FiniteSets
 \* 服务端 secret：空 / 非空两种抽象（对应 cfg.Secret == "" 的唯一分支）
 SecretSet == { "", "s3cr3t" }
 
-\* 监听地址（rpc.go:181-186 validateListener 用 ln.Addr() 判定）
+\* 监听地址（rpc.go:182-187 validateListener 用 ln.Addr() 判定）
 ListenerSet == { "127.0.0.1:6800", "0.0.0.0:6800" }
 
-\* 请求方法（rpc.go:214 OPTIONS；rpc.go:244 GET；其余 POST）
+\* 请求方法（rpc.go:227 OPTIONS；rpc.go:270 GET；其余 POST）
 MethodSet == { "POST", "GET", "OPTIONS" }
 
-\* Origin 头（rpc.go:189-198）
+\* Origin 头（rpc.go:203-210）
 OriginSet == { "", "http://127.0.0.1:8080", "http://evil.example" }
 
-\* Sec-Fetch-Site 头（rpc.go:206-209）
+\* Sec-Fetch-Site 头（rpc.go:219-222）
 SiteSet == { "", "same-origin", "cross-site" }
 
-\* Host 头（rpc.go:210-213）
+\* Host 头（rpc.go:223-226）
 HostSet == { "", "127.0.0.1:6800", "evil.example" }
 
-\* TCP 来源地址 r.RemoteAddr（rpc.go:229 isLoopbackRemote）
+\* TCP 来源地址 r.RemoteAddr（rpc.go:254 isLoopbackRemote）
 RemoteSet == { "127.0.0.1:41337", "10.0.0.2:41337" }
 
-\* jsoncallback 查询参数（rpc.go:218-233）
+\* jsoncallback 查询参数（rpc.go:231-258）
 CbSet == { "absent", "valid", "invalid" }
 
-\* token（rpc.go:310-320，相对当前 secret 分类）
+\* token（rpc.go:336-350，相对当前 secret 分类）
 TokenSet == { "correct", "wrong", "none" }
 
 \* 一次请求的摘要
@@ -175,29 +177,29 @@ OutcomeSet == { "none", "403-origin", "403-site", "403-host", "403-cb",
                 "unauthorized", "204-preflight", "dispatch" }
 
 (***************************************************************************)
-(* 2. 回环分类谓词（对应 rpc.go:125-177）                                    *)
+(* 2. 回环分类谓词（对应 rpc.go:126-180）                                    *)
 (***************************************************************************)
 
-\* isLoopbackHostport（rpc.go:125-139）："127.0.0.1:6800" 解析出回环 IP
+\* isLoopbackHostport（rpc.go:126-141）："127.0.0.1:6800" 解析出回环 IP
 HostLoopback(h) == h = "127.0.0.1:6800"
 
-\* isLoopbackOrigin（rpc.go:142-148）：url.Parse 后 u.Host 指向回环
+\* isLoopbackOrigin（rpc.go:143-151）：url.Parse 后 u.Host 指向回环
 OriginLoopback(o) == o = "http://127.0.0.1:8080"
 
-\* isLoopbackRemote（rpc.go:152-166）：TCP 对端地址，客户端不可伪造
+\* isLoopbackRemote（rpc.go:153-168）：TCP 对端地址，客户端不可伪造
 RemoteLoopback(rm) == rm = "127.0.0.1:41337"
 
-\* listenerIsLoopback（rpc.go:169-177）：ln.Addr() 的 TCPAddr.IP.IsLoopback()
+\* listenerIsLoopback（rpc.go:170-180）：ln.Addr() 的 TCPAddr.IP.IsLoopback()
 ListenerLoopback(li) == li = "127.0.0.1:6800"
 
 (***************************************************************************)
 (* 3. 各道闸的「通过」谓词                                                 *)
 (***************************************************************************)
 
-\* G1：Origin 为空，或指向回环（rpc.go:189-198）
+\* G1：Origin 为空，或指向回环（rpc.go:203-210）
 GateOriginPass(rq) == (rq.origin = "") \/ OriginLoopback(rq.origin)
 
-\* G2：Sec-Fetch-Site 不是 cross-site（rpc.go:206 用 EqualFold，模型取值已归一）
+\* G2：Sec-Fetch-Site 不是 cross-site（rpc.go:219 用 EqualFold，模型取值已归一）
 GateSitePass(rq) == rq.site # "cross-site"
 
 \* G3：配置了 secret 时 Host 完全不参与判定（Host 只拦不放）
@@ -207,11 +209,11 @@ GateHostPass(rq, cf) == (cf.secret # "") \/ (rq.host = "") \/ HostLoopback(rq.ho
 GateOptionsPass(rq) == rq.method # "OPTIONS"
 
 \* G5：jsoncallback 缺省则整段跳过；存在则要求「字符集合法」且「来源回环」
-\*     （rpc.go:229 是 !ok || !isLoopbackRemote(...) —— 逻辑与，不是逻辑或）
+\*     （rpc.go:254 是 !ok || !isLoopbackRemote(...) —— 逻辑与，不是逻辑或）
 GateCbPass(rq) ==
   (rq.cb = "absent") \/ ((rq.cb = "valid") /\ RemoteLoopback(rq.remote))
 
-\* G6：secret 非空时 token 必须精确等于 "token:"+secret（rpc.go:310-320）
+\* G6：secret 非空时 token 必须精确等于 "token:"+secret（rpc.go:336-350）
 GateTokenPass(rq, cf) == (cf.secret = "") \/ (rq.tok = "correct")
 
 (***************************************************************************)
@@ -258,7 +260,7 @@ Init ==
   /\ outcome = "none"
   /\ disp = FALSE
 
-\* validateListener（rpc.go:181-186）：secret 空 ⇒ 监听必须回环，否则启动失败
+\* validateListener（rpc.go:182-187）：secret 空 ⇒ 监听必须回环，否则启动失败
 ListenerAccepted(cf) == (cf.secret # "") \/ ListenerLoopback(cf.listener)
 
 Start ==
@@ -266,7 +268,7 @@ Start ==
   /\ up' = ListenerAccepted(cfg)
   /\ UNCHANGED << cfg, handled, req, outcome, disp >>
 
-\* 处理一个请求（rpc.go:188-303）
+\* 处理一个请求（rpc.go:201-331）
 Handle ==
   /\ up
   /\ req' \in ReqSet
@@ -314,25 +316,25 @@ InvNoSecretAllowsLoopback ==
   /\ req.method # "OPTIONS"
   => outcome = "dispatch"
 
-\* 2. cross-site 一律拒绝（无论是否配置 secret；rpc.go:206-209）
+\* 2. cross-site 一律拒绝（无论是否配置 secret；rpc.go:219-222）
 InvCrossSiteAlwaysDenied ==
   handled /\ (req.site = "cross-site") => outcome # "dispatch"
 
-\* 3. 非回环 Origin 一律拒绝（rpc.go:192-195）
+\* 3. 非回环 Origin 一律拒绝（rpc.go:205-208）
 InvNonLoopbackOriginDenied ==
   handled /\ (req.origin # "") /\ ~OriginLoopback(req.origin) => outcome # "dispatch"
 
-\* 4. Host 只拦不放：非回环 Host + 无 secret ⇒ 必须拒绝（rpc.go:210-213）
+\* 4. Host 只拦不放：非回环 Host + 无 secret ⇒ 必须拒绝（rpc.go:223-226）
 InvHostOnlyBlocks ==
   handled /\ (cfg.secret = "") /\ (req.host # "") /\ ~HostLoopback(req.host)
   => outcome # "dispatch"
 
-\* 4b. 伪造回环 Host 不能免 token（rpc.go:310-320：鉴权只看 Secret+token）
+\* 4b. 伪造回环 Host 不能免 token（rpc.go:336-350：鉴权只看 Secret+token）
 InvForgedHostNoBypass ==
   handled /\ (cfg.secret # "") /\ HostLoopback(req.host) /\ (req.tok # "correct")
   => outcome # "dispatch"
 
-\* 5. jsoncallback 注入防护（rpc.go:218-233）
+\* 5. jsoncallback 注入防护（rpc.go:231-258）
 InvCbInjectionGuard ==
   /\ handled /\ (req.cb = "invalid") => outcome # "dispatch"
   /\ handled /\ (req.cb # "absent") /\ ~RemoteLoopback(req.remote)
@@ -431,12 +433,12 @@ Inv ==
 
 \* 闸门顺序表：顺序即优先级（rpc.go 行号递增）
 GateOrder ==
-  [ g1 |-> [name |-> "Origin",        src |-> "rpc.go:189-198", pass |-> "GateOriginPass"],
-    g2 |-> [name |-> "Sec-Fetch-Site", src |-> "rpc.go:206-209", pass |-> "GateSitePass"],
-    g3 |-> [name |-> "Host",           src |-> "rpc.go:210-213", pass |-> "GateHostPass"],
-    g4 |-> [name |-> "OPTIONS",        src |-> "rpc.go:214-217", pass |-> "GateOptionsPass"],
-    g5 |-> [name |-> "jsoncallback",   src |-> "rpc.go:218-233", pass |-> "GateCbPass"],
-    g6 |-> [name |-> "token",          src |-> "rpc.go:310-320", pass |-> "GateTokenPass"] ]
+  [ g1 |-> [name |-> "Origin",        src |-> "rpc.go:203-210", pass |-> "GateOriginPass"],
+    g2 |-> [name |-> "Sec-Fetch-Site", src |-> "rpc.go:219-222", pass |-> "GateSitePass"],
+    g3 |-> [name |-> "Host",           src |-> "rpc.go:223-226", pass |-> "GateHostPass"],
+    g4 |-> [name |-> "OPTIONS",        src |-> "rpc.go:227-230", pass |-> "GateOptionsPass"],
+    g5 |-> [name |-> "jsoncallback",   src |-> "rpc.go:231-258", pass |-> "GateCbPass"],
+    g6 |-> [name |-> "token",          src |-> "rpc.go:336-350", pass |-> "GateTokenPass"] ]
 
 \* HTTP 层面结果（unauthorized 是 JSON-RPC 错误体，HTTP 仍是 200）
 OutcomeHTTP(o) ==

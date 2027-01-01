@@ -33,8 +33,17 @@ func TestCheckAllowedDirRejectsSymlinkEscape(t *testing.T) {
 		t.Fatalf("指向白名单外的符号链接目录应被拒绝")
 	}
 	// 白名单内不存在的子目录仍允许
-	if _, err := eng.Add("http://127.0.0.1:1/x", Options{Dir: filepath.Join(allowed, "sub", "deep")}); err != nil {
+	task, err := eng.Add("http://127.0.0.1:1/x", Options{Dir: filepath.Join(allowed, "sub", "deep")})
+	if err != nil {
 		t.Fatalf("白名单内的普通子目录应允许：%v", err)
+	}
+	// 取消并等待任务退出，避免 t.TempDir 清理时后台 goroutine 仍在写状态/分片文件
+	// （在包级并发测试下曾偶发 "directory not empty" 清理失败）。
+	_ = eng.Cancel(task.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := eng.Wait(ctx, task.ID); err != nil {
+		t.Fatalf("等待任务退出失败：%v", err)
 	}
 	// 白名单外的目录拒绝
 	if _, err := eng.Add("http://127.0.0.1:1/x", Options{Dir: outside}); err == nil {

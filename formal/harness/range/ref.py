@@ -6,18 +6,17 @@
 
 import re
 
-INT64_MIN = -(2 ** 63)
 INT64_MAX = 2 ** 63 - 1
 
-INT_RE = re.compile(r"^[+-]?[0-9]+$")
+UINT_RE = re.compile(r"[0-9]+")
 
 
-def ref_parse_int(text):
-    """镜像 strconv.ParseInt(s, 10, 64) 的语法与范围规则；失败返回 None。"""
-    if not INT_RE.match(text):
+def ref_parse_uint(text):
+    """镜像 Go parseRangeUint：只接受 ASCII 数字，拒绝 +/- 符号，溢出 int64 失败。"""
+    if not UINT_RE.fullmatch(text):
         return None
     value = int(text, 10)
-    if value < INT64_MIN or value > INT64_MAX:
+    if value > INT64_MAX:
         return None
     return value
 
@@ -32,23 +31,31 @@ def ref_parse(v):
         return False, 0, 0, 0, "invalid Content-Range"
     range_part, total_part = s.split("/", 1)
 
-    start = end = 0
-    if range_part != "*":
-        if "-" not in range_part:
-            return False, 0, 0, 0, "invalid Content-Range"
-        a, b = range_part.split("-", 1)
-        start = ref_parse_int(a)
-        if start is None:
-            return False, 0, 0, 0, "invalid Content-Range start"
-        end = ref_parse_int(b)
-        if end is None:
-            return False, 0, 0, 0, "invalid Content-Range end"
+    if range_part == "*":
+        # "bytes */total" 是 416 的 unsatisfied-range，不是 206 的部分区间
+        return False, 0, 0, 0, "invalid Content-Range"
+    if "-" not in range_part:
+        return False, 0, 0, 0, "invalid Content-Range"
+    a, b = range_part.split("-", 1)
+    start = ref_parse_uint(a)
+    if start is None:
+        return False, 0, 0, 0, "invalid Content-Range start"
+    end = ref_parse_uint(b)
+    if end is None:
+        return False, 0, 0, 0, "invalid Content-Range end"
+    if start > end:
+        return False, 0, 0, 0, "invalid Content-Range"
 
-    total = 0
-    if total_part != "*":
-        total = ref_parse_int(total_part)
-        if total is None:
-            return False, 0, 0, 0, "invalid Content-Range total"
+    if total_part == "*":
+        # 未知总长：total=0；合法 total 必 > 0，所以 0 无歧义
+        return True, start, end, 0, None
+    total = ref_parse_uint(total_part)
+    if total is None:
+        return False, 0, 0, 0, "invalid Content-Range total"
+    if total <= 0:
+        return False, 0, 0, 0, "invalid Content-Range total"
+    if end >= total:
+        return False, 0, 0, 0, "invalid Content-Range"
 
     return True, start, end, total, None
 

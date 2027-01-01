@@ -1193,6 +1193,304 @@
       ]
     },
     {
+      "input": "bytes 0-0/1",
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0
+        }
+      ]
+    },
+    {
+      "input": "bytes 0-99/100",
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0
+        }
+      ]
+    },
+    {
       "input": "bytes 0-0/0",
       "validate": [
         {
@@ -2535,6 +2833,155 @@
     },
     {
       "input": "bytes 01-09/0100",
+      "validate": [
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 10,
+          "reqEnd": 99,
+          "gotStart": 11,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 11,
+          "reqEnd": 99,
+          "gotStart": 12,
+          "gotEnd": 100,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 100,
+          "gotTotal": 900,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 0,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": 0
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 900,
+          "wantTotal": -1
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": -1,
+          "wantTotal": -1
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 3,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 5,
+          "reqEnd": 3,
+          "gotStart": 5,
+          "gotEnd": 4,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 50,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": -1,
+          "reqEnd": 99,
+          "gotStart": -1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 1,
+          "gotEnd": 99,
+          "gotTotal": 1000,
+          "wantTotal": 1000
+        },
+        {
+          "reqStart": 0,
+          "reqEnd": 99,
+          "gotStart": 0,
+          "gotEnd": 1000,
+          "gotTotal": 0,
+          "wantTotal": 0
+        }
+      ]
+    },
+    {
+      "input": "bytes 00-00/0001",
       "validate": [
         {
           "reqStart": 0,

@@ -185,3 +185,67 @@ func TestSecretlessLoopbackRejectsDNSRebindingHost(t *testing.T) {
 		t.Fatalf("cross-site 请求应 403，got %d", resp3.StatusCode)
 	}
 }
+
+// JSONP 回调名校验：非法回调一律 403，畸形查询串不得因 url.ParseQuery 静默丢段而放行。
+func TestJSONPCallbackQueryValidation(t *testing.T) {
+	eng := engine.NewWithConfig(t.TempDir(), engine.Config{}, nil)
+	srv := NewServer(eng, Config{Secret: "", StateDir: t.TempDir()})
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	cases := []struct {
+		query      string
+		wantStatus int
+		wantCT     string // 期望 Content-Type 前缀；空表示不检查
+		wantBody   string // 期望响应体包含；空表示不检查
+	}{
+		{"method=aria2.getVersion&jsoncallback=alert(1)", http.StatusForbidden, "", ""},
+		{"method=aria2.getVersion&jsoncallback=alert(1)%3B", http.StatusForbidden, "", ""},
+		// 裸分号：Go url.ParseQuery 会整段丢弃该参数，此前会被当作没有 jsoncallback 而返回 200。
+		{"method=aria2.getVersion&jsoncallback=alert(1);", http.StatusForbidden, "", ""},
+		{"method=aria2.getVersion&jsoncallback=alert(1);x=1", http.StatusForbidden, "", ""},
+		{"method=aria2.getVersion&jsoncallback=leak;", http.StatusForbidden, "", ""},
+		{"method=aria2.getVersion&jsoncallback=leak", http.StatusOK, "application/javascript", "leak({"},
+		{"method=aria2.getVersion", http.StatusOK, "application/json", `"result"`},
+		// 与 jsoncallback 无关的畸形查询：400，不派发
+		{"method=aria2.getVersion&x=a;b", http.StatusBadRequest, "", ""},
+		{"method=aria2.getVersion&jsoncallback=leak&x=a;b", http.StatusBadRequest, "", ""},
+		// 空值等同未提供：只返回普通 JSON，不产生 JSONP 包装
+		{"method=aria2.getVersion&jsoncallback=", http.StatusOK, "application/json", `"result"`},
+	}
+	for _, tc := range cases {
+		resp, err := http.Get(httpSrv.URL + "/jsonrpc?" + tc.query)
+		if err != nil {
+			t.Fatalf("GET %q: %v", tc.query, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.wantStatus {
+			t.Fatalf("GET ?%s: status=%d want=%d body=%s", tc.query, resp.StatusCode, tc.wantStatus, body)
+		}
+		if tc.wantCT != "" && !strings.HasPrefix(resp.Header.Get("Content-Type"), tc.wantCT) {
+			t.Fatalf("GET ?%s: Content-Type=%q want prefix %q", tc.query, resp.Header.Get("Content-Type"), tc.wantCT)
+		}
+		if tc.wantBody != "" && !strings.Contains(string(body), tc.wantBody) {
+			t.Fatalf("GET ?%s: body=%s want contains %q", tc.query, body, tc.wantBody)
+		}
+		// 任何被拒请求都不得带出 JSONP 包装（防止 XSS）
+		if tc.wantStatus != http.StatusOK && (strings.Contains(string(body), "alert(") || strings.Contains(string(body), "leak(")) {
+			t.Fatalf("GET ?%s: rejected response leaked JSONP body: %s", tc.query, body)
+		}
+	}
+}
+
+// token 必须精确匹配 "token:"+secret：前缀缺失、多出后缀、空 secret 参数均拒绝。
+func TestRPCSecretTokenExactMatch(t *testing.T) {
+	_, httpSrv := newTestServer(t, "s3cret")
+	base := httpSrv.URL
+	for _, bad := range []string{"token:s3cre", "token:s3cretX", "s3cret", "token:", "token:s3cret "} {
+		if _, err := call(t, base, "aria2.getVersion", bad); err == nil || !strings.Contains(err.Error(), "Unauthorized") {
+			t.Fatalf("token %q: expected Unauthorized, got %v", bad, err)
+		}
+	}
+	if _, err := call(t, base, "aria2.getVersion", "token:s3cret"); err != nil {
+		t.Fatalf("valid token failed: %v", err)
+	}
+}

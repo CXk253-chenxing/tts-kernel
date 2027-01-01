@@ -15,6 +15,7 @@ package aria2
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -185,6 +186,19 @@ func (s *Server) validateListener(ln net.Listener) error {
 	return nil
 }
 
+// rawQueryMentionsJSONP 判断原始查询串中「畸形（含裸 ';' 或非法 % 转义）的 &
+// 分段」里是否出现 jsoncallback。用于 url.ParseQuery 失败时决定拒绝语义：畸形段
+// 涉及回调名返回 403 invalid jsoncallback，否则按一般畸形查询 400（不因其它
+// 合法 jsoncallback 参数而误判）。
+func rawQueryMentionsJSONP(raw string) bool {
+	for _, seg := range strings.Split(raw, "&") {
+		if strings.ContainsAny(seg, ";%") && strings.Contains(seg, "jsoncallback") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin != "" {
@@ -215,7 +229,20 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	jsonp := r.URL.Query().Get("jsoncallback")
+	// 一次性解析查询串并检查错误：url.ParseQuery 遇到裸 ";" 会把整段静默丢弃
+	// （r.URL.Query() 忽略 error），导致 `jsoncallback=alert(1);` 被当作没有
+	// jsoncallback 而绕过 403 校验。畸形查询串直接拒绝，避免「静默丢参数」；
+	// 若畸形段本身涉及 jsoncallback，按非法回调 403 处理。
+	query, qerr := url.ParseQuery(r.URL.RawQuery)
+	if qerr != nil {
+		if rawQueryMentionsJSONP(r.URL.RawQuery) {
+			http.Error(w, "forbidden: invalid jsoncallback", http.StatusForbidden)
+		} else {
+			http.Error(w, "bad request: invalid query", http.StatusBadRequest)
+		}
+		return
+	}
+	jsonp := query.Get("jsoncallback")
 	if jsonp != "" {
 		// JSONP 回调名必须是合法标识符，且只允许回环访问（防 XSS/跨站读取）
 		ok := len(jsonp) <= 64
@@ -242,17 +269,17 @@ func (s *Server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(raw)
 	}
 	if r.Method == http.MethodGet {
-		method := r.URL.Query().Get("method")
+		method := query.Get("method")
 		if method == "" {
 			writeJSON(rpcResponse{JSONRPC: "2.0", Error: rpcErr(-32600, "Invalid Request")})
 			return
 		}
 		var params []json.RawMessage
-		if rawParams := r.URL.Query().Get("params"); rawParams != "" {
+		if rawParams := query.Get("params"); rawParams != "" {
 			_ = json.Unmarshal([]byte(rawParams), &params)
 		}
-		id := json.RawMessage(`"` + strings.ReplaceAll(r.URL.Query().Get("id"), `"`, "") + `"`)
-		if r.URL.Query().Get("id") == "" {
+		id := json.RawMessage(`"` + strings.ReplaceAll(query.Get("id"), `"`, "") + `"`)
+		if query.Get("id") == "" {
 			id = json.RawMessage("1")
 		}
 		writeJSON(s.dispatch(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}))
@@ -308,11 +335,15 @@ func (s *Server) dispatch(req rpcRequest) rpcResponse {
 	params := req.Params
 	// aria2 约定：配置 --rpc-secret 后，第一个参数必须是 "token:<secret>"
 	if s.cfg.Secret != "" {
-		if len(params) == 0 || !strings.HasPrefix(rawString(params[0]), "token:") {
+		if len(params) == 0 {
 			resp.Error = rpcErr(1, "Unauthorized")
 			return resp
 		}
-		if rawString(params[0]) != "token:"+s.cfg.Secret {
+		got := rawString(params[0])
+		want := "token:" + s.cfg.Secret
+		// 常量时间比较，避免逐字节比较在前缀不匹配处提前返回而泄露 secret 前缀。
+		// （长度不同时 ConstantTimeCompare 直接返回 0：仅泄露长度，不泄露内容。）
+		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			resp.Error = rpcErr(1, "Unauthorized")
 			return resp
 		}

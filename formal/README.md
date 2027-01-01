@@ -138,10 +138,10 @@ PASS  Coq PathSafety — 编译通过，38 条定理无公理依赖
 PASS  TLA SegmentDispatch — TLC 通过（… distinct states）
 PASS  harness segments — OK: 10500 组输入全部满足 Coq 证明的全部不变式
 PASS  harness paths — OK: 29 组路径用例全部满足 Coq 证明的不变式
-PASS  差分 Content-Range — 30 vectors, 0 mismatches
+PASS  差分 Content-Range — 760 vectors, 0 mismatches
 PASS  Z3 差分等价性 — 模型判定与规格恒等（unsat）
 
-  通过 8 · 失败 0 · 跳过 0
+  通过 11 · 失败 0 · 跳过 0
 ```
 
 ---
