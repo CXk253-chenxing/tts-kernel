@@ -54,7 +54,7 @@
 ```bash
 tts-kernel fetch <url> [options]       # download a direct URL
 tts-kernel serve [options]             # NDJSON over stdio (used by the plugin; rpc-start on demand)
-tts-kernel mcp [options]               # MCP stdio (independent; rpc tool can start/stop aria2 RPC)
+tts-kernel mcp [options]               # MCP stdio (independent; --http 127.0.0.1:8090 serves HTTP/SSE; rpc tool can start/stop aria2 RPC)
 tts-kernel rpc [options]               # aria2 JSON-RPC compatible layer (HTTP /jsonrpc; standalone process)
 tts-kernel detect <url> [--http-mode auto|h1|h2|h3]  # protocol probe (JSON: protocol/size/Range/ETag/filename/httpProto)
 tts-kernel resolve <url> [options]     # resolve only (yt-dlp / JS / command / FTP tree / HTTP recursion)

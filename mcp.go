@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"tts-kernel/internal/engine"
@@ -876,6 +878,7 @@ func cmdMCP(args []string) int {
 	globalRate := fs.Int64("global-rate", 0, "global rate limit")
 	hostLimit := fs.Int("host-limit", 32, "per-host connection limit")
 	resume := fs.Bool("resume", false, "resume paused tasks on start")
+	httpListen := fs.String("http", "", "serve MCP over HTTP/SSE on this loopback address (e.g. 127.0.0.1:8090); empty = stdio")
 	allowPrivate := fs.Bool("allow-private", false, "allow private/loopback network targets (default: blocked by SSRF guard)")
 	allowHTML := fs.Bool("allow-html", false, "allow downloading HTML responses as files")
 	allowDirs := mirrorFlag{}
@@ -917,6 +920,16 @@ func cmdMCP(args []string) int {
 	rpcHubPtr.Store(hub)
 	defer hub.stopAll()
 	srv := newMCPServer(eng, mcpServerConfig{allowedRoots: roots, defaultDir: *defaultDir, allowHTML: *allowHTML, hub: hub})
+	if addr := strings.TrimSpace(*httpListen); addr != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		fmt.Fprintf(os.Stderr, "tts-kernel mcp: HTTP/SSE listening on http://%s/sse (loopback only)\n", addr)
+		if err := runMCPHTTP(ctx, srv, addr); err != nil {
+			fmt.Fprintln(os.Stderr, "mcp http:", err)
+			return 1
+		}
+		return 0
+	}
 
 	var outMu sync.Mutex
 	encoder := json.NewEncoder(os.Stdout)

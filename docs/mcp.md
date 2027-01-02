@@ -37,6 +37,14 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 - `resources/list`、`resources/templates/list`、`prompts/list`：当前返回空列表。
 - 未知方法返回 JSON-RPC `-32601`；未知工具/参数错误返回 `-32602`；JSON 解析错误返回 `-32700`。
 
+## 传输方式
+
+- **stdio（默认）**：`tts-kernel mcp [选项]`，stdin/stdout 逐行 JSON-RPC。
+- **HTTP/SSE**：`tts-kernel mcp --http 127.0.0.1:8090`（只允许回环监听，该传输没有鉴权）：
+  - `GET /sse` 打开 SSE 流，先收到 `event: endpoint` + `data: /messages?sessionId=<id>`；
+  - `POST /messages?sessionId=<id>` 发送 JSON-RPC（返回 202），响应通过 SSE `event: message` 发回；
+  - `GET /health` 健康检查；`initialize` / `tools/list` / `tools/call` 与 stdio 行为一致。
+
 ## 工具
 
 | 工具（别名） | 说明 |
