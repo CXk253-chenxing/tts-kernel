@@ -1089,6 +1089,8 @@ func cmdRPC(args []string) int {
 	globalRate := fs.Int64("global-rate", 0, "global rate limit")
 	hostLimit := fs.Int("host-limit", 32, "per-host connection limit")
 	resume := fs.Bool("resume", false, "resume paused tasks on start")
+	saveSession := fs.String("save-session", "", "aria2 --save-session: file written by aria2.saveSession")
+	inputFile := fs.String("input-file", "", "aria2 --input-file: load tasks from this file at startup")
 	rpcAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
 	rpcBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
 	rpcPrefixes := mirrorFlag{}
@@ -1120,7 +1122,15 @@ func cmdRPC(args []string) int {
 			srv.HandleEvent(ev)
 		}
 	})
-	srv = aria2.NewServer(eng, aria2.Config{Listen: *listen, Secret: *secret, StateDir: *stateDir})
+	srv = aria2.NewServer(eng, aria2.Config{Listen: *listen, Secret: *secret, StateDir: *stateDir, SaveSession: *saveSession})
+	if strings.TrimSpace(*inputFile) != "" {
+		n, lerr := aria2.LoadInputFile(eng, *inputFile)
+		if lerr != nil {
+			fmt.Fprintf(os.Stderr, "rpc: input-file: %v（已导入 %d 条）\n", lerr, n)
+		} else {
+			fmt.Fprintf(os.Stderr, "rpc: input-file: 已导入 %d 条任务\n", n)
+		}
+	}
 	if *resume {
 		eng.ResumeAll()
 	}

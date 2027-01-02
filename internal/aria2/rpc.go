@@ -36,10 +36,11 @@ import (
 
 // Config 是 RPC 服务的配置。
 type Config struct {
-	Listen   string // 默认 127.0.0.1:6800
-	Secret   string // aria2 的 --rpc-secret；空则不校验 token
-	Version  string // aria2.getVersion 返回的版本号（兼容客户端）
-	StateDir string // 本地 .torrent 临时文件存放目录（为空则用系统临时目录）
+	Listen      string // 默认 127.0.0.1:6800
+	Secret      string // aria2 的 --rpc-secret；空则不校验 token
+	Version     string // aria2.getVersion 返回的版本号（兼容客户端）
+	StateDir    string // 本地 .torrent 临时文件存放目录（为空则用系统临时目录）
+	SaveSession string // aria2 --save-session 文件路径（aria2.saveSession 写入未结束任务；空则报错）
 }
 
 // Server 是 aria2 JSON-RPC 兼容服务。
@@ -1021,6 +1022,9 @@ func (s *Server) call(method string, params []json.RawMessage) (any, *rpcError) 
 		return map[string]any{"sessionId": s.session}, nil
 
 	case "aria2.saveSession":
+		if err := s.saveSession(); err != nil {
+			return nil, rpcErr(1, "saveSession: "+err.Error())
+		}
 		return "OK", nil
 
 	case "aria2.shutdown", "aria2.forceShutdown":

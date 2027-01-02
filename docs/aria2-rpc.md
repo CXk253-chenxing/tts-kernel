@@ -21,6 +21,7 @@ tts-kernel rpc --listen 127.0.0.1:6800 --secret <可选> --state ~/.dsh/tts-kern
 ```
 
 - 端点：`POST http://127.0.0.1:6800/jsonrpc`（JSON-RPC 2.0，支持批量数组；也支持 GET 查询参数与 `jsoncallback` JSONP）
+- 会话：`tts-kernel rpc --save-session FILE` 后 `aria2.saveSession` 把未结束（active/waiting/paused）任务写成 aria2 input-file 格式（原子写、0600）；`--input-file FILE` 启动时导入任务（支持 `dir`/`out`/`split`/`max-connection-per-server`/`max-download-limit`/`all-proxy`/`user-agent`/`checksum`/`header`）。`--resume` 仍用于恢复本内核 stateDir 里暂停的任务。
 - 鉴权：`--secret` 对应 aria2 的 `--rpc-secret`，每个请求第一个参数为 `token:<secret>`；不设则不校验（仅允许回环监听；非回环监听 + 空 secret 会在启动时直接报错退出）
 - 与 `serve` 互不干扰：两者是不同的子命令/进程；不要用同一个 `--state` 目录同时跑两个进程（状态文件会互相覆盖）
 

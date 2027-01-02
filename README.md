@@ -48,7 +48,7 @@
 tts-kernel fetch <url> [选项]          # 下载一个直链
 tts-kernel serve [选项]                # NDJSON over stdio（插件使用；可按需 rpc-start）
 tts-kernel mcp [选项]                  # MCP stdio（独立入口；可用 rpc 工具启停 aria2 RPC）
-tts-kernel rpc [选项]                  # aria2 JSON-RPC 兼容层（HTTP /jsonrpc；独立进程）
+tts-kernel rpc [选项]                  # aria2 JSON-RPC 兼容层（HTTP /jsonrpc；--save-session/--input-file 会话）
 tts-kernel detect <url> [--http-mode auto|h1|h2|h3]  # 协议探测（JSON：协议/大小/Range/ETag/文件名/httpProto）
 tts-kernel resolve <url> [选项]        # 只解析（yt-dlp / JS / 命令 / FTP 目录树 / 网页递归）
 tts-kernel protocols                   # 列出协议支持状态
