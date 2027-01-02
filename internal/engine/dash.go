@@ -897,23 +897,15 @@ func (e *Engine) dashPlanToFile(ctx context.Context, ts *taskState, opts Options
 	if firstErr != nil {
 		return 0, firstErr
 	}
-	out, err := os.OpenFile(outPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	// 拼接：预分配输出 + 分片并发 pwrite 到各自偏移。完成与否由「全部分片复制成功」决定，
+	// 不能按输出文件大小判断（预分配后大小会提前等于全长）。
+	segPaths := make([]string, len(uris))
+	for i := range uris {
+		segPaths[i] = filepath.Join(partDir, fmt.Sprintf("%06d.seg", i))
+	}
+	total, err := assembleSegmentsToFile(segPaths, outPath)
 	if err != nil {
 		return 0, err
-	}
-	defer out.Close()
-	var total int64
-	for i := 0; i < len(uris); i++ {
-		f, oerr := os.Open(filepath.Join(partDir, fmt.Sprintf("%06d.seg", i)))
-		if oerr != nil {
-			return 0, oerr
-		}
-		n, cerr := io.Copy(out, f)
-		_ = f.Close()
-		if cerr != nil {
-			return 0, cerr
-		}
-		total += n
 	}
 	// 临时分片文件马上会被 mux/ffmpeg 读取，且最终 part 文件在 finalizeFile 会再 Sync；
 	// 这里不再对中间文件 fsync（大文件可省掉一次全量刷盘）。

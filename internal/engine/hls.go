@@ -399,31 +399,23 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	}
 	_ = segIdx
 
-	// 顺序拼接
-	out, err := os.OpenFile(partPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	// 拼接：预分配输出 + 分片并发 pwrite 到各自偏移（完成判断仍以全部分片成功为准，不看文件大小）
+	segPaths := make([]string, len(entries))
+	for i := range entries {
+		segPaths[i] = filepath.Join(workDir, fmt.Sprintf("%06d.seg", i))
+	}
+	total, err := assembleSegmentsToFile(segPaths, partPath)
 	if err != nil {
 		return err
-	}
-	var total int64
-	for i := 0; i < len(entries); i++ {
-		segPath := filepath.Join(workDir, fmt.Sprintf("%06d.seg", i))
-		f, oerr := os.Open(segPath)
-		if oerr != nil {
-			_ = out.Close()
-			return oerr
-		}
-		n, cerr := io.Copy(out, f)
-		_ = f.Close()
-		if cerr != nil {
-			_ = out.Close()
-			return cerr
-		}
-		total += n
 	}
 	ts.mu.Lock()
 	ts.task.Total = total
 	ts.done = total
 	ts.mu.Unlock()
+	out, err := os.OpenFile(partPath, os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
 	return e.finalizeFile(ts, out, opts, partPath, finalPath)
 }
 
