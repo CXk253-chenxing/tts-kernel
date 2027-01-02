@@ -117,9 +117,16 @@ func rpcErr(code int, msg string) *rpcError { return &rpcError{Code: code, Messa
 
 // Handler 返回 HTTP handler（POST /jsonrpc，兼容 GET 查询参数与 JSONP）。
 func (s *Server) Handler() http.Handler {
+	dispatch := func(w http.ResponseWriter, r *http.Request) {
+		if isWebSocketUpgrade(r) {
+			s.handleWebSocket(w, r)
+			return
+		}
+		s.handleHTTP(w, r)
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/jsonrpc", s.handleHTTP)
-	mux.HandleFunc("/", s.handleHTTP)
+	mux.HandleFunc("/jsonrpc", dispatch)
+	mux.HandleFunc("/", dispatch)
 	return mux
 }
 
