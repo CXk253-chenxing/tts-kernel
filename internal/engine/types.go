@@ -52,6 +52,7 @@ type Options struct {
 	H3CongestionControl      string            `json:"h3CongestionControl,omitempty"`      // HTTP/3 拥塞控制（默认关闭=NewReno；可选 newreno / prague〔实验性，需 ECN〕；quic-go 无 BBR）
 	H3MaxStreamWindow        int64             `json:"h3MaxStreamWindow,omitempty"`        // HTTP/3 最大 stream 接收窗口（字节；0=quic-go 默认 6MiB）
 	H3MaxConnWindow          int64             `json:"h3MaxConnWindow,omitempty"`          // HTTP/3 最大连接接收窗口（字节；0=quic-go 默认 15MiB）
+	StripeMirrors            bool              `json:"stripeMirrors,omitempty"`            // 多源镜像条带化：同一文件的 Range 分片轮流分给多个镜像源并行下载（默认 false=主源优先、失败才换镜像）
 	Cookies                  string            `json:"cookies,omitempty"`                  // Netscape/curl 格式 Cookie 文件（任务开始时读取到私有 cookie jar）
 	SaveCookies              string            `json:"saveCookies,omitempty"`              // 任务结束时把本次见到的 Cookie 写回该文件（0600，Netscape 格式；空=不保存）
 	SSHHostKey               string            `json:"sshHostKey,omitempty"`               // SFTP 主机公钥（authorized_keys 行 / SHA256 指纹）

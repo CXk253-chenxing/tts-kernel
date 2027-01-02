@@ -995,6 +995,12 @@ func (e *Engine) download(ctx context.Context, ts *taskState) error {
 		if info.Total > 0 && o.info.Total > 0 && o.info.Total != info.Total {
 			continue
 		}
+		// 条带化时镜像一致性要求更严：两边都有 ETag 且不同，说明不是同一份内容
+		// （缓存版本不同/被替换），绝不能参与条带化，否则拼出的文件会静默损坏。
+		// 非条带化（故障切换）保持原有行为（只看 Total），避免不同 CDN 生成不同 ETag 时误剔除。
+		if opts.StripeMirrors && info.ETag != "" && o.info.ETag != "" && info.ETag != o.info.ETag {
+			continue
+		}
 		validMirrors = append(validMirrors, mirrorProbe{url: o.url, lat: o.lat})
 	}
 	sort.SliceStable(validMirrors, func(i, j int) bool { return validMirrors[i].lat < validMirrors[j].lat })
@@ -1315,6 +1321,11 @@ func (e *Engine) downloadSegmented(ctx context.Context, ts *taskState, fh *os.Fi
 		target = e.hostLimit
 	}
 
+	var stripe *mirrorStripe
+	if opts.StripeMirrors && len(sources) > 1 {
+		stripe = newMirrorStripe(sources)
+	}
+
 	var workerSeq int64
 	var wg sync.WaitGroup
 
@@ -1332,7 +1343,7 @@ func (e *Engine) downloadSegmented(ctx context.Context, ts *taskState, fh *os.Fi
 					return
 				}
 			}
-			err := e.downloadSegment(ctx2, ts, idx, sources, total, fh, opts)
+			err := e.downloadSegment(ctx2, ts, idx, sources, total, fh, opts, stripe)
 			ts.mu.Lock()
 			ts.task.Segments[idx].worker = -1
 			ts.mu.Unlock()
@@ -1478,7 +1489,94 @@ func (e *Engine) stealSegment(ts *taskState, helper int) (int, bool) {
 	return len(ts.task.Segments) - 1, true
 }
 
-func (e *Engine) downloadSegment(ctx context.Context, ts *taskState, index int, sources []string, total int64, fh *os.File, opts Options) error {
+// mirrorStripe 记录条带化模式下每个镜像源的最近吞吐/失败状态，用于重试时降权慢源/坏源。
+// 条带化的默认起点仍按分片序号轮询（保证同一文件的字节分散到多个源），失败/慢源会被排到后面。
+type mirrorStripe struct {
+	mu    sync.Mutex
+	stats map[string]*mirrorSourceStat
+}
+
+type mirrorSourceStat struct {
+	ewma     float64 // 最近吞吐估计（字节/秒）
+	fails    int
+	lastFail time.Time
+}
+
+func newMirrorStripe(sources []string) *mirrorStripe {
+	m := &mirrorStripe{stats: map[string]*mirrorSourceStat{}}
+	for _, s := range sources {
+		m.stats[s] = &mirrorSourceStat{}
+	}
+	return m
+}
+
+// order 返回本次分片的源顺序：起点 = index % len(sources)（条带化），
+// 失败中的源（30s 内失败过且无成功记录）排到末尾；已知吞吐高的源在剩余位置优先。
+func (m *mirrorStripe) order(sources []string, index int) []string {
+	if m == nil || len(sources) <= 1 {
+		return sources
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	out := make([]string, 0, len(sources))
+	start := index % len(sources)
+	for i := 0; i < len(sources); i++ {
+		out = append(out, sources[(start+i)%len(sources)])
+	}
+	// 稳定分区：健康源在前（按已知吞吐降序），冷却中的失败源在后。
+	healthy := make([]string, 0, len(out))
+	cooling := make([]string, 0)
+	for _, s := range out {
+		st := m.stats[s]
+		if st != nil && st.fails > 0 && now.Sub(st.lastFail) < 30*time.Second && st.ewma == 0 {
+			cooling = append(cooling, s)
+			continue
+		}
+		healthy = append(healthy, s)
+	}
+	sort.SliceStable(healthy, func(i, j int) bool {
+		si, sj := m.stats[healthy[i]], m.stats[healthy[j]]
+		vi, vj := 0.0, 0.0
+		if si != nil {
+			vi = si.ewma
+		}
+		if sj != nil {
+			vj = sj.ewma
+		}
+		return vi > vj
+	})
+	return append(healthy, cooling...)
+}
+
+func (m *mirrorStripe) record(src string, bytes int64, dur time.Duration, err error) {
+	if m == nil || src == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.stats[src]
+	if st == nil {
+		st = &mirrorSourceStat{}
+		m.stats[src] = st
+	}
+	if err != nil {
+		st.fails++
+		st.lastFail = time.Now()
+		return
+	}
+	st.fails = 0
+	if dur > 0 && bytes > 0 {
+		rate := float64(bytes) / dur.Seconds()
+		if st.ewma == 0 {
+			st.ewma = rate
+		} else {
+			st.ewma = st.ewma*0.7 + rate*0.3
+		}
+	}
+}
+
+func (e *Engine) downloadSegment(ctx context.Context, ts *taskState, index int, sources []string, total int64, fh *os.File, opts Options, stripe *mirrorStripe) error {
 	if len(sources) == 0 {
 		return fmt.Errorf("no sources")
 	}
@@ -1486,14 +1584,23 @@ func (e *Engine) downloadSegment(ctx context.Context, ts *taskState, index int, 
 	if attempts < len(sources) {
 		attempts = len(sources)
 	}
+	order := sources
+	if stripe != nil {
+		order = stripe.order(sources, index)
+	}
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		src := sources[attempt%len(sources)]
-		primary := attempt%len(sources) == 0
+		src := order[attempt%len(order)]
+		primary := src == sources[0]
+		startDone := segmentDone(ts, index)
+		startAt := time.Now()
 		err := e.segmentOnce(ctx, ts, index, src, total, fh, primary)
+		if stripe != nil {
+			stripe.record(src, segmentDone(ts, index)-startDone, time.Since(startAt), err)
+		}
 		if err == nil {
 			if opts.VerifyResume {
 				e.recordSegmentHash(ts, index, fh)
@@ -1518,6 +1625,16 @@ func (e *Engine) downloadSegment(ctx context.Context, ts *taskState, index int, 
 		}
 	}
 	return lastErr
+}
+
+// segmentDone 读取某分片当前已完成字节数（需持锁）。
+func segmentDone(ts *taskState, index int) int64 {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if index < 0 || index >= len(ts.task.Segments) {
+		return 0
+	}
+	return ts.task.Segments[index].Done
 }
 
 func (e *Engine) segmentOnce(ctx context.Context, ts *taskState, index int, rawURL string, total int64, fh *os.File, primary bool) error {

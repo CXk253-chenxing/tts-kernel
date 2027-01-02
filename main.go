@@ -146,6 +146,7 @@ func cmdFetch(args []string) int {
 	proxy := fs.String("proxy", "", "proxy url (http/https/socks5/socks5h)")
 	headers := headerFlag{}
 	fs.Var(&headers, "header", "custom header k:v (repeatable)")
+	stripeMirrors := fs.Bool("stripe-mirrors", false, "stripe Range segments across multiple mirrors (default: primary first, mirrors only on failure)")
 	cookiesFile := fs.String("cookies", "", "Netscape cookie file to send with the task")
 	saveCookies := fs.String("save-cookies", "", "write cookies seen during the task to this Netscape file")
 	ua := fs.String("user-agent", "", "user agent")
@@ -283,7 +284,7 @@ func cmdFetch(args []string) int {
 		Connections: taskConns, MinSegmentSize: taskMinSeg, SpeedLimit: *rate,
 		SHA256: *sha, Retries: *retries, Dir: *dir, Name: *name,
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
-		Cookies: *cookiesFile, SaveCookies: *saveCookies,
+		Cookies: *cookiesFile, SaveCookies: *saveCookies, StripeMirrors: *stripeMirrors,
 		VerifyResume: *verifyResume, Mirrors: mirrors,
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
@@ -1021,7 +1022,8 @@ var optionsAllowedFields = map[string]bool{
 	"btSeed": true, "btSeedTimeMs": true, "btSeedRatio": true, "btUpload": true, "ed2kServers": true, "ed2kDhtNodes": true,
 	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
 	"h3Connections": true, "h3CongestionControl": true, "h3MaxStreamWindow": true, "h3MaxConnWindow": true,
-	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
+	"stripeMirrors": true,
+	"sshHostKey":    true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
 	"jsRuntime": true, "nodePath": true,
 	"playlist": true, "netdisk": true, "recursive": true, "maxDepth": true, "maxFiles": true,
