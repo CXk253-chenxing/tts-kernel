@@ -22,7 +22,7 @@ tts-kernel rpc --listen 127.0.0.1:6800 --secret <可选> --state ~/.dsh/tts-kern
 
 - 端点：`POST http://127.0.0.1:6800/jsonrpc`（JSON-RPC 2.0，支持批量数组；也支持 GET 查询参数与 `jsoncallback` JSONP）
 - WebSocket：`ws://127.0.0.1:6800/jsonrpc`（AriaNg 等可用；消息为 JSON-RPC 单条或批量数组；与 HTTP 共用 token 鉴权、非回环 Origin 拒绝、Sec-Fetch-Site cross-site 拒绝、空 secret 时非回环 Host 拒绝；通知不回复）
-- XML-RPC：未实现（文档标注待办）
+- XML-RPC：`POST http://127.0.0.1:6800/rpc`（`Content-Type: text/xml`）与 JSON-RPC 共用方法/鉴权/Origin/Sec-Fetch-Site/Host 闸门；支持 string/i4/int/boolean/double/base64/array/struct 参数与返回值；错误以 `<fault>` 返回
 - 会话：`tts-kernel rpc --save-session FILE` 后 `aria2.saveSession` 把未结束（active/waiting/paused）任务写成 aria2 input-file 格式（原子写、0600）；`--input-file FILE` 启动时导入任务（支持 `dir`/`out`/`split`/`max-connection-per-server`/`max-download-limit`/`all-proxy`/`user-agent`/`checksum`/`header`）。`--resume` 仍用于恢复本内核 stateDir 里暂停的任务。
 - 鉴权：`--secret` 对应 aria2 的 `--rpc-secret`，每个请求第一个参数为 `token:<secret>`；不设则不校验（仅允许回环监听；非回环监听 + 空 secret 会在启动时直接报错退出）
 - 与 `serve` 互不干扰：两者是不同的子命令/进程；不要用同一个 `--state` 目录同时跑两个进程（状态文件会互相覆盖）

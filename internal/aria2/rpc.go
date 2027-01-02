@@ -122,10 +122,16 @@ func (s *Server) Handler() http.Handler {
 			s.handleWebSocket(w, r)
 			return
 		}
+		// XML-RPC：aria2 兼容端点 POST /rpc（Content-Type: text/xml）
+		if r.Method == http.MethodPost && (r.URL.Path == "/rpc" || strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "text/xml") || strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/xml")) {
+			s.handleXMLRPC(w, r)
+			return
+		}
 		s.handleHTTP(w, r)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/jsonrpc", dispatch)
+	mux.HandleFunc("/rpc", dispatch)
 	mux.HandleFunc("/", dispatch)
 	return mux
 }
