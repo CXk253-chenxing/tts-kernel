@@ -129,10 +129,10 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	allowLoopback := allowPrivate || originLoopback(opts.originHost)
 	// 跨任务复用 Transport/Client：批量/顺序小文件不再每个任务都新建连接池和 TLS 会话，
 	// 可复用已有连接与 TLS session ticket。缓存键覆盖所有影响安全策略/路由的选项。
-	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v|tls=%s|tlsCert=%s|tlsInsecure=%v|netrc=%v|netrcFile=%s",
+	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v|tls=%s|tlsCert=%s|tlsInsecure=%v|netrc=%v|netrcFile=%s|digest=%v",
 		useH2, useH3, h3Count, h3Tune.congestion, h3Tune.maxStreamWindow, h3Tune.maxConnWindow,
 		allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy,
-		opts.TLSCAFile, opts.TLSClientCert, opts.TLSInsecureSkipVerify, opts.Netrc, opts.NetrcFile)
+		opts.TLSCAFile, opts.TLSClientCert, opts.TLSInsecureSkipVerify, opts.Netrc, opts.NetrcFile, opts.DigestAuth)
 	if opts.AutoProxy {
 		cacheKey += "|overseas=" + strings.Join(e.overseasHosts, ",")
 	}
@@ -222,14 +222,19 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 		rt = newH3Pool(tr, allowPrivate, allowLoopback, h3Count, h3Tune)
 	}
 	rt = &decompressTransport{next: rt}
+	var netrcEntries map[string]netrcEntry
 	if opts.Netrc || opts.NetrcFile != "" {
 		np := opts.NetrcFile
 		if np == "" {
 			np = defaultNetrcPath()
 		}
 		if entries, nerr := parseNetrc(np); nerr == nil && len(entries) > 0 {
+			netrcEntries = entries
 			rt = &netrcTransport{next: rt, entries: entries}
 		}
+	}
+	if opts.DigestAuth {
+		rt = &digestTransport{next: rt, netrc: netrcEntries, enabled: true}
 	}
 	client := withRedirectPolicy(&http.Client{Transport: rt})
 	e.clientMu.Lock()

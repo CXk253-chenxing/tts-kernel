@@ -15,7 +15,7 @@
 - **分片与续传**：默认 16 连接（1–64 可调）、工作窃取、断点续传、可选按段 SHA-256 校验（`verifyResume`）；FTP 多连接分段（REST 不支持时回退单连接）。
 - **多源镜像**：探测延迟排序 + 故障切换；`stripeMirrors` 条带化（Range 分片轮流分给多个镜像源并行下载，失败/慢源降权；条带化时 ETag 不一致的镜像会被剔除）；`autoMirror` 按前缀生成；`githubMirror`/`githubMirrorAuto`；Metalink 首源失败回退。
 - **限速与队列**：任务级 + 全局（HTTP 系 / HLS / DASH / BT），运行中可热改；批量最多 50 条；优先级；超时/重试/失败清理。
-- **TLS/认证**：`tlsCAFile`（自定义 CA PEM，替代系统根证书）、`tlsClientCert`/`tlsClientKey`（mTLS 客户端证书）、`tlsInsecureSkipVerify`（显式跳过校验，危险，默认 false）；`netrc`/`netrcFile`（`~/.netrc` 或自定义 netrc 的 host 凭据做 Basic Auth，请求未自带 Authorization 时生效）。HSTS/OCSP、Digest/NTLM 暂未做。
+- **TLS/认证**：`tlsCAFile`（自定义 CA PEM，替代系统根证书）、`tlsClientCert`/`tlsClientKey`（mTLS 客户端证书）、`tlsInsecureSkipVerify`（显式跳过校验，危险，默认 false）；`netrc`/`netrcFile`（`~/.netrc` 或自定义 netrc 的 host 凭据做 Basic Auth，请求未自带 Authorization 时生效）；`digestAuth`（收到 401 + `WWW-Authenticate: Digest` 时按 RFC 2617/7616 计算 Digest Authorization 重试一次，支持 MD5/MD5-sess/SHA-256/SHA-256-sess 与 qop=auth；凭据取自 URL userinfo 或 netrc；仅 GET/HEAD）。HSTS/OCSP、NTLM 暂未做。
 - **代理**：HTTP/HTTPS 与 **SOCKS5/SOCKS5H**（含用户名/密码认证；`socks5h` 由代理解析 DNS）。配置代理时 HTTP/3 自动回退 h1/h2；代理目标 SSRF 策略与 HTTP 代理一致。
 - **Cookie / 登录态**：`cookies`（Netscape/curl 格式文件，任务开始时读入**任务私有** cookie jar）与 `saveCookies`（任务结束时把本次见到的 Cookie 原子写回，0600）；重定向/子请求按 cookie 域规则自动携带，跨 host 不泄漏；浏览器 Cookie 导入由插件/宿主侧完成，内核不读取浏览器数据库。
 - **压缩编码**：非 Range 的文本/清单/小文件请求自动协商并解压 `gzip`/`br`/`zstd`（多层编码按列表顺序解码）；Range 分段仍强制 identity；单流下载遇到无视协商的压缩响应也会自动解压（总大小以解压后为准）。
