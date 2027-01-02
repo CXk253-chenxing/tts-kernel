@@ -213,7 +213,20 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 	ts.mu.Lock()
 	resuming := ts.task.Downloaded > 0
 	segResume := resuming && len(ts.task.Segments) > 0
+	totalKnown := ts.task.Total
 	ts.mu.Unlock()
+	// 多连接分片任务的 .part 会预分配（Truncate 到全长），文件大小不再能代表已下载字节；
+	// 但 .part 缺失/被截断时旧的分片进度同样不可信（例如取消/清理后重试、手动删了 .part），
+	// 必须整体重下，不能沿用 Segments 跳过“已完成”分片写出稀疏损坏文件。
+	if segResume && ftpPartResumeInvalid(partPath, totalKnown) {
+		ts.mu.Lock()
+		ts.task.Segments = nil
+		ts.task.Downloaded = 0
+		ts.done = 0
+		ts.mu.Unlock()
+		resuming = false
+		segResume = false
+	}
 	var offset int64
 	if resuming && !segResume {
 		if fi, ferr := fh.Stat(); ferr == nil {
@@ -342,3 +355,17 @@ func (e *Engine) downloadFTP(ctx context.Context, ts *taskState, opts Options) e
 }
 
 var _ = strconv.Itoa
+
+// ftpPartResumeInvalid 判断 .part 是否已缺失/被截断（多连接分片续传前校验）。
+// 注意：分片任务的 .part 会被预分配到全长，因此这里只把「缺失/非普通文件/小于 Total」判为失效，
+// 不能反过来用「大小 == Total」判断已完成——完成与否始终以 Segments 的 Done/Complete 为准。
+func ftpPartResumeInvalid(partPath string, total int64) bool {
+	fi, err := os.Stat(partPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return true
+	}
+	if total > 0 && fi.Size() < total {
+		return true
+	}
+	return false
+}
