@@ -3,7 +3,7 @@
 # TTS Kernel
 
 > **Tread The Sky** — 多协议下载内核（Go 单二进制；sidecar / NDJSON over stdio / MCP stdio / aria2 JSON-RPC 兼容层）。
-> 当前版本 **v0.6.1**（对应插件 0.6.1+）。为 [dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download) 提供下载能力，也可作为独立 CLI 或供其他生态调用。
+> 当前版本 **v0.6.2**（对应插件 0.6.2+）。为 [dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download) 提供下载能力，也可作为独立 CLI 或供其他生态调用。
 
 > **文档入口**：[构建与接手](docs/BUILDING.md) · [发布页](docs/RELEASE_PAGE.md) · [MCP](docs/mcp.md) · [aria2 RPC](docs/aria2-rpc.md) · [NDJSON 协议](docs/ndjson-protocol.md) · [插件仓库](https://github.com/CXk253-chenxing/dsh-chunk-download)
 
@@ -26,7 +26,7 @@
 - **安全**：SSRF 防护（**默认关闭**，`blockPrivateNetwork` / `--block-private` 可启用：阻止内网/回环/链路本地/云元数据，覆盖 HTTP 重定向、HLS/DASH 分片、Metalink 镜像、FTP/FTPS/SFTP 目标与 Webhook 回调及其重定向；启用后 `allowPrivateNetwork` / `--allow-private` 显式放行）、HTML/分享页拒绝、路径/文件名清洗、白名单 fail-closed 且按**真实路径**校验（解析目标目录及所有已存在父目录的符号链接）、符号链接拒绝、解压安全、跨主机敏感头剥离、aria2 RPC 加固（非回环监听必须 secret，不再用 Host 头做访问控制）。使用代理时最终目标由代理解析，本地 SSRF 检查不能保证代理侧解析结果，严格模式请自行确认代理可信。
 - **入口**：CLI、NDJSON `serve`、MCP stdio、aria2 JSON-RPC 兼容层；MCP/NDJSON 可按需启停 aria2 端点。
 
-## HTTP/3（QUIC，main 上已支持，待下个版本发布）
+## HTTP/3（QUIC）
 
 - **显式开启**：`httpMode: "h3"`（CLI `--http3`、插件/NDJSON/MCP 的 `httpMode`、`tts-kernel config set httpMode h3`）；`auto` 仍只在 H1/H2 间测速选择，不会默认走 QUIC。
 - **适用条件**：仅 `https://`、未配置代理、服务端支持 HTTP/3；否则自动回退 HTTP/1.1（`http2: true` 时回退 HTTP/2）。
@@ -36,7 +36,18 @@
 - **安全**：与 H1/H2 共用 SSRF 策略（逐请求检查 + 拨号时只连校验通过的 IP，防 DNS 重绑定）；配置代理时不启用 h3（避免绕过代理直连）；TLS 1.3 + 系统根证书默认校验。
 - 详见 [docs/HTTP3.md](docs/HTTP3.md)。
 
-## v0.6.1 更新摘要
+## v0.6.2 更新摘要
+
+- **HTTP/3（QUIC）**：`httpMode: "h3"` / `--http3`；每 host 多 QUIC 连接池（默认 `min(4, connections)`，`h3Connections` 可调 1–16）、可选拥塞控制/流控窗口调优（默认关闭）；QUIC 失败自动回退 h1/h2 并缓存 host 失败 5 分钟；HTTPS-only、配代理不启用；`appliedHttpMode`/`probe.httpProto` 显示实际协议。详见 [docs/HTTP3.md](docs/HTTP3.md)。
+- **代理 / 登录态 / 压缩**：`proxy` 支持 SOCKS5/SOCKS5H（含认证）；`cookies`/`saveCookies`（Netscape 文件、任务私有 jar、0600 原子写回）；非 Range 自动协商解压 `gzip`/`br`/`zstd`（多层按列表顺序）。
+- **TLS / 认证**：`tlsCAFile`、`tlsClientCert`/`tlsClientKey`（mTLS）、`tlsInsecureSkipVerify`、`netrc`/`netrcFile`；`digestAuth`（401 Digest challenge 自动重试，MD5/MD5-sess/SHA-256/SHA-256-sess，qop=auth）；`ntlmAuth`（NTLMv2 握手，基于 go-ntlmssp，仅 NTLMv2）。
+- **镜像 / 媒体**：`stripeMirrors` 多源条带化（分片轮询 + EWMA 吞吐/失败降权 + ETag 不一致剔除）；`subtitles`（HLS/DASH 字幕 → `<name>.<lang>.vtt`）；`audioLang`（DASH 音轨语言）；HLS/DASH 拼接改为预分配输出 + 分片并发 pwrite（完成判断仍按分片不按大小）。
+- **远程控制 / 会话**：aria2 `saveSession`/`--save-session`/`--input-file`（input-file 格式往返）；aria2 WebSocket `ws://…/jsonrpc`；aria2 XML-RPC `POST /rpc`（string/i4/int/boolean/double/base64/array/struct、`<fault>`）；MCP HTTP/SSE（`mcp --http`，`/sse` + `/messages` + `/health`，仅回环）；MCP `extensions` 工具（list/install/uninstall/test/validate，持久化 `<stateDir>/extensions.json`，启动自动加载）。
+- **调度**：`startAt` 定时开始；`scheduleWindows` 分时计划（本地时间窗 `[{start,end,days,rate,pause}]`，窗口内限速或暂停、窗口外恢复基础全局限速，跨午夜按开始日判断，手动暂停/取消优先）；`serve --schedule-windows`、MCP `config`、插件配置接入。
+- **修复**：FTP 多连接续传校验 `.part` 缺失/截断（预分配后不能按大小判完成，避免跳过已完成分片写出稀疏损坏文件）；NDJSON `optionsAllowedFields` 补齐 `digestAuth`/`ntlmAuth` 并加反射漂移测试；XML-RPC `addUri` 测试等待任务完成消除 TempDir 清理 flake。
+- 兼容性：NDJSON `api` 仍为 2、`minPlugin` 仍为 `0.6.0`；插件 0.6.2 默认 pin `v0.6.2`。完整说明见 [发布页](docs/RELEASE_PAGE.md)。
+
+## v0.6.1 更新摘要（历史）
 
 - **测速与计时**：H1/H2 自动测速仅对 HTTPS 且 ≥32MiB 的冷缓存文件执行，同一 host 结论缓存 30 分钟（上限 256 项）；小文件跳过测速（有缓存结论时复用）；`http→https` 302 大文件按跟随重定向后的最终 URL 测速；自动选择只写 `appliedHttpMode`，不再持久化 `httpMode`；两路测速都失败时跳过而非固化回退 H1；计时拆分为 `probeMs`（HTTP 探测/测速）与 `downloadMs`（内核直接计时的纯传输阶段），每次运行清零并在非 HTTP 协议下正确归零。
 - **安全**：`relDir` 拼出的子目录在 `add` 与 FTP 落盘前做真实路径白名单 + 无符号链接链校验（堵住绕过 `--allow-dir` 写出文件）；FTP 目录树与 HTTP 递归解析继承引擎级 SSRF 开关；`RunPostProcess` 尊重任务 `blockPrivateNetwork`；Webhook Transport 克隆 `DefaultTransport`（保留环境代理）并在结束后关闭空闲连接，`allowLoopback` 仅在 `allowPrivate` 时开启；未设 secret 的回环 aria2 RPC 拒绝非回环 `Host` 与 `Sec-Fetch-Site: cross-site`（防浏览器 DNS rebinding），配置 secret 后鉴权只认 token；`setdir` 先校验白名单再建目录，空 `dir` 重置同样校验；`RealPath` 对 `ELOOP` 等非 `NotExist` 错误 fail-closed。

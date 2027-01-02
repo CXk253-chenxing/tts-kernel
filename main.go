@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	kernelVersion = "0.6.1"
+	kernelVersion = "0.6.2"
 	// ndjsonAPI 是 NDJSON 服务协议版本；插件启动时可据此检查版本兼容性。
 	ndjsonAPI = 2
 )

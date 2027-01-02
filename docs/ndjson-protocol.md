@@ -37,7 +37,7 @@ NDJSON 不是数据通道。以下内容**不允许**内联进 JSON（`serve` �
 | `getdir` | — | `{"ev":"dir","dir":"…","source":"flag|env|saved|platform|setdir"}`（当前默认下载目录） |
 | `setdir` | `dir`（空串清除设置并恢复平台默认） | `{"ev":"ok","op":"setdir","dir":"…","source":"…"}`；受 `--allow-dir` 白名单约束 |
 | `resolve` | `url`（或 `urls[0]`），可选 `options`（解析器/递归/过滤/超时） | `{"ev":"resolved","url":…,"count":N,"items":[{"url","name","headers","mirrors","relDir"}],"sharePage":false}`（只解析不下载；`relDir` 给出建议子目录；`sharePage=true` 表示这是网盘/视频分享页、当前没有解析出直链） |
-| `version` | 无 | `{"ev":"version","version":"0.6.1","api":2,"protocol":"ndjson","minPlugin":"0.6.0"}`（插件启动时握手检查版本/协议兼容性） |
+| `version` | 无 | `{"ev":"version","version":"0.6.2","api":2,"protocol":"ndjson","minPlugin":"0.6.0"}`（插件启动时握手检查版本/协议兼容性） |
 | `btstats` | 可选 `id`、`detail`（true 附 peer/分片明细） | `{"ev":"btstats","stats":[BTTaskInfo…]}`（不给 id 返回全部 BT 任务摘要） |
 | `rpc-start` | 可选 `listen`（默认 `127.0.0.1:6800`，支持 `:0`）、`secret`（非回环监听必须） | `{"ev":"rpc","ok":true,"action":"start","server":{…},"servers":[…]}`；只回 `secretSet`，不回显 secret |
 | `rpc-status` | — | `{"ev":"rpc","ok":true,"action":"status","servers":[…]}` |

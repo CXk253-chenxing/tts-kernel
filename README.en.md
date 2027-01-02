@@ -4,7 +4,7 @@
 
 > **Tread The Sky** — a multi-protocol download kernel written in Go
 > (single binary; sidecar / NDJSON over stdio / MCP stdio / aria2 JSON-RPC compatible layer).
-> Current version: **v0.6.1** (pairs with plugin 0.6.1+). Powers the
+> Current version: **v0.6.2** (pairs with plugin 0.6.2+). Powers the
 > [dsh-chunk-download](https://github.com/CXk253-chenxing/dsh-chunk-download) plugin, and can also be used as a
 > standalone CLI or by other ecosystems.
 
@@ -42,7 +42,18 @@
 - **Security**: same SSRF policy as H1/H2 (per-request check + dial only validated IPs, preventing DNS rebinding); h3 is disabled when a proxy is configured (never bypasses the proxy); TLS 1.3 with system roots and default verification.
 - See [docs/HTTP3.md](docs/HTTP3.md) (Chinese).
 
-## New in v0.6.1
+## New in v0.6.2
+
+- **HTTP/3 (QUIC)**: `httpMode: "h3"` / `--http3`; multi-connection QUIC pool per host (default `min(4, connections)`, `h3Connections` 1–16), optional congestion-control/window tuning (off by default); automatic fallback to h1/h2 on QUIC failure with 5-minute per-host failure cache; HTTPS-only and disabled with proxies; `appliedHttpMode`/`probe.httpProto` shows the protocol actually used. See [docs/HTTP3.md](docs/HTTP3.md).
+- **Proxy / login state / compression**: SOCKS5/SOCKS5H in `proxy` (with auth); `cookies`/`saveCookies` (Netscape file, per-task private jar, atomic 0600 write-back); automatic `gzip`/`br`/`zstd` negotiation for non-Range requests (multi-layer decoded in list order).
+- **TLS / auth**: `tlsCAFile`, `tlsClientCert`/`tlsClientKey` (mTLS), `tlsInsecureSkipVerify`, `netrc`/`netrcFile`; `digestAuth` (401 Digest challenge retry, MD5/MD5-sess/SHA-256/SHA-256-sess, qop=auth); `ntlmAuth` (NTLMv2 handshake via go-ntlmssp, NTLMv2 only).
+- **Mirrors / media**: `stripeMirrors` (round-robin Range striping with EWMA throughput/failure demotion and ETag mismatch rejection); `subtitles` (HLS/DASH subtitle tracks → `<name>.<lang>.vtt`); `audioLang` (DASH audio language); HLS/DASH assembly now preallocates output and writes segments concurrently with pwrite (completion still tracked per segment, never by file size).
+- **Remote control / sessions**: aria2 `saveSession`/`--save-session`/`--input-file` (input-file round-trip); aria2 WebSocket `ws://…/jsonrpc`; aria2 XML-RPC `POST /rpc` (string/i4/int/boolean/double/base64/array/struct, `<fault>`); MCP HTTP/SSE (`mcp --http`, `/sse` + `/messages` + `/health`, loopback only); MCP `extensions` tool (list/install/uninstall/test/validate, persisted to `<stateDir>/extensions.json`, loaded at startup).
+- **Scheduling**: `startAt` delayed start; `scheduleWindows` time-window plan (local-time `[{start,end,days,rate,pause}]`; rate-limit or pause inside windows and restore the base global rate outside; overnight windows use the start day; manual pause/cancel wins); wired through `serve --schedule-windows`, MCP `config`, and plugin config.
+- **Fixes**: FTP multi-connection resume now validates missing/truncated `.part` (preallocation means file size cannot indicate completion; prevents sparse corrupt files after segments are skipped); NDJSON `optionsAllowedFields` now includes `digestAuth`/`ntlmAuth` with a reflection drift test; XML-RPC `addUri` test now waits for completion (fixes TempDir cleanup flake).
+- Compatibility: NDJSON `api` remains 2 and `minPlugin` remains `0.6.0`; plugin 0.6.2 pins `v0.6.2`. Full notes in [docs/RELEASE_PAGE.md](docs/RELEASE_PAGE.md).
+
+## New in v0.6.1 (historical)
 
 - **Probing & timing**: the H1/H2 auto speed test runs only for HTTPS files >= 32MiB with a cold cache; per-host results are cached for 30 minutes (max 256 entries) and reused by small files, which skip probing; http->https 302 large files probe the final redirected URL; the auto choice is written only to `appliedHttpMode` and never persisted into `httpMode`; when both probes fail the run skips the choice instead of freezing the H1 fallback; timing is split into `probeMs` (HTTP probe/speed test) and `downloadMs` (pure transfer phase timed directly by the kernel), both reset on every run and zeroed for non-HTTP protocols.
 - **Security**: the subdirectory built from `relDir` is checked against the real-path allow-list and symlink-chain check before `add` and before any FTP write (closing the `--allow-dir` bypass); FTP directory-tree and HTTP recursive resolvers inherit the engine-level SSRF settings; `RunPostProcess` honours the task's `blockPrivateNetwork`; the Webhook transport clones `DefaultTransport` (keeping environment proxies) and closes idle connections afterwards, with `allowLoopback` only when `allowPrivate` is set; a loopback aria2 RPC listener without a secret rejects non-loopback `Host` and `Sec-Fetch-Site: cross-site` (DNS-rebinding defence), and once a secret is configured authentication depends only on the token; `setdir` validates the allow-list before creating directories and an empty `dir` reset is validated too; `RealPath` fails closed on non-`NotExist` errors such as `ELOOP`.
