@@ -53,7 +53,7 @@ jobs:
           cd formal/coq
           for v in *.v; do
             mod="${v%.v}"
-            out="/tmp/assump-$mod.v"
+            out="/tmp/assump_${mod}.v"
             {
               echo "Require Import $mod."
               grep -oE '^(Theorem|Lemma|Corollary|Proposition) +[A-Za-z_][A-Za-z0-9_'"'"']*' "$v" \
@@ -62,9 +62,9 @@ jobs:
               done
             } > "$out"
             echo "::group::assumptions $mod"
-            coqc -Q . "" "$out" | tee "/tmp/assump-$mod.log"
+            coqc -Q . "" "$out" | tee "/tmp/assump_${mod}.log"
             echo "::endgroup::"
-            if grep -q "Axioms:" "/tmp/assump-$mod.log"; then
+            if grep -q "Axioms:" "/tmp/assump_${mod}.log"; then
               echo "::error::模块 $mod 存在公理依赖"
               exit 1
             fi
