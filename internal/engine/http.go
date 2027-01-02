@@ -108,14 +108,31 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	useH3 := mode == "h3" && opts.Proxy == ""
 	h3Count := h3ConnectionCount(opts)
 	h3Tune := h3TuningFromOptions(opts)
+	h3TLS, h3TLSErr := buildTLSConfig(h3TLSConfig, opts)
+	if h3TLSErr != nil {
+		// Add() 已校验过 TLS 文件；这里兜底回退默认配置，不让 clientFor 返回 nil。
+		h3TLS = nil
+	}
+	if useH3 && h3TLS != nil {
+		// h3 需要 TLS 1.3；在任务级 TLS 配置上补 MinVersion（保留 CA/客户端证书/insecure）。
+		c := h3TLS.Clone()
+		if c.MinVersion < tls.VersionTLS13 {
+			c.MinVersion = tls.VersionTLS13
+		}
+		if c.ClientSessionCache == nil {
+			c.ClientSessionCache = tls.NewLRUClientSessionCache(64)
+		}
+		h3Tune.tlsConfig = c
+	}
 	allowPrivate := allowPrivateNetwork(e, opts)
 	// 回环源任务允许回环（及其子请求/重定向回到回环），公网源任务重定向/子请求到回环仍会被 SSRF 拦截。
 	allowLoopback := allowPrivate || originLoopback(opts.originHost)
 	// 跨任务复用 Transport/Client：批量/顺序小文件不再每个任务都新建连接池和 TLS 会话，
 	// 可复用已有连接与 TLS session ticket。缓存键覆盖所有影响安全策略/路由的选项。
-	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v",
+	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v|tls=%s|tlsCert=%s|tlsInsecure=%v|netrc=%v|netrcFile=%s",
 		useH2, useH3, h3Count, h3Tune.congestion, h3Tune.maxStreamWindow, h3Tune.maxConnWindow,
-		allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy)
+		allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy,
+		opts.TLSCAFile, opts.TLSClientCert, opts.TLSInsecureSkipVerify, opts.Netrc, opts.NetrcFile)
 	if opts.AutoProxy {
 		cacheKey += "|overseas=" + strings.Join(e.overseasHosts, ",")
 	}
@@ -144,6 +161,9 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	}
 
 	tr := base.Clone()
+	if taskTLS, terr := buildTLSConfig(tr.TLSClientConfig, opts); terr == nil && taskTLS != nil {
+		tr.TLSClientConfig = taskTLS
+	}
 	if proxyURL != nil {
 		if opts.AutoProxy {
 			hosts := e.overseasHosts
@@ -202,6 +222,15 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 		rt = newH3Pool(tr, allowPrivate, allowLoopback, h3Count, h3Tune)
 	}
 	rt = &decompressTransport{next: rt}
+	if opts.Netrc || opts.NetrcFile != "" {
+		np := opts.NetrcFile
+		if np == "" {
+			np = defaultNetrcPath()
+		}
+		if entries, nerr := parseNetrc(np); nerr == nil && len(entries) > 0 {
+			rt = &netrcTransport{next: rt, entries: entries}
+		}
+	}
 	client := withRedirectPolicy(&http.Client{Transport: rt})
 	e.clientMu.Lock()
 	if e.clients == nil {

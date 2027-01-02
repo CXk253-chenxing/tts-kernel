@@ -54,6 +54,12 @@ type Options struct {
 	H3MaxConnWindow          int64             `json:"h3MaxConnWindow,omitempty"`          // HTTP/3 最大连接接收窗口（字节；0=quic-go 默认 15MiB）
 	StripeMirrors            bool              `json:"stripeMirrors,omitempty"`            // 多源镜像条带化：同一文件的 Range 分片轮流分给多个镜像源并行下载（默认 false=主源优先、失败才换镜像）
 	Subtitles                string            `json:"subtitles,omitempty"`                // HLS/DASH 字幕：空=不下载；"all"=全部字幕轨；或逗号分隔语言码（如 "zh,en"）；保存为 <name>.<lang>.vtt
+	TLSCAFile                string            `json:"tlsCAFile,omitempty"`                // 自定义 CA 证书 PEM（替代系统根证书；空=系统根证书）
+	TLSClientCert            string            `json:"tlsClientCert,omitempty"`            // 客户端证书 PEM（mTLS；需与 TLSClientKey 同时提供）
+	TLSClientKey             string            `json:"tlsClientKey,omitempty"`             // 客户端私钥 PEM
+	TLSInsecureSkipVerify    bool              `json:"tlsInsecureSkipVerify,omitempty"`    // 显式跳过 TLS 证书校验（危险，仅测试/受控环境；默认 false）
+	Netrc                    bool              `json:"netrc,omitempty"`                    // 使用 ~/.netrc（或 $NETRC）里的 host 凭据做 Basic Auth（请求未自带 Authorization 时）
+	NetrcFile                string            `json:"netrcFile,omitempty"`                // 自定义 netrc 文件路径（空=~/.netrc / $NETRC）
 	Cookies                  string            `json:"cookies,omitempty"`                  // Netscape/curl 格式 Cookie 文件（任务开始时读取到私有 cookie jar）
 	SaveCookies              string            `json:"saveCookies,omitempty"`              // 任务结束时把本次见到的 Cookie 写回该文件（0600，Netscape 格式；空=不保存）
 	SSHHostKey               string            `json:"sshHostKey,omitempty"`               // SFTP 主机公钥（authorized_keys 行 / SHA256 指纹）

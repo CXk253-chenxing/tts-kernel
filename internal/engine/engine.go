@@ -301,6 +301,21 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	}
 	opts = e.applyDefaultOptions(opts)
 	opts = normalizeOptions(opts)
+	if err := validateTLSOptions(opts); err != nil {
+		return nil, err
+	}
+	if opts.Netrc || opts.NetrcFile != "" {
+		np := opts.NetrcFile
+		if np == "" {
+			np = defaultNetrcPath()
+		}
+		if np == "" {
+			return nil, fmt.Errorf("netrc 已启用但找不到 netrc 文件（~/.netrc 或 $NETRC）")
+		}
+		if _, serr := os.Stat(np); serr != nil {
+			return nil, fmt.Errorf("读取 netrc 文件失败: %w", serr)
+		}
+	}
 	if err := e.CheckAllowedDir(opts.Dir); err != nil {
 		return nil, err
 	}

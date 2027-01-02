@@ -148,6 +148,12 @@ func cmdFetch(args []string) int {
 	fs.Var(&headers, "header", "custom header k:v (repeatable)")
 	stripeMirrors := fs.Bool("stripe-mirrors", false, "stripe Range segments across multiple mirrors (default: primary first, mirrors only on failure)")
 	subtitles := fs.String("subtitles", "", "HLS/DASH subtitles: all | comma-separated language codes (e.g. zh,en); saved as <name>.<lang>.vtt")
+	tlsCAFile := fs.String("tls-ca-file", "", "custom CA certificate PEM file (replaces system roots)")
+	tlsClientCert := fs.String("tls-client-cert", "", "client certificate PEM file (mTLS; needs --tls-client-key)")
+	tlsClientKey := fs.String("tls-client-key", "", "client private key PEM file")
+	tlsInsecure := fs.Bool("tls-insecure", false, "explicitly skip TLS certificate verification (dangerous; testing/controlled env only)")
+	netrc := fs.Bool("netrc", false, "use ~/.netrc (or $NETRC) credentials for Basic Auth when the request has no Authorization header")
+	netrcFile := fs.String("netrc-file", "", "custom netrc file path")
 	cookiesFile := fs.String("cookies", "", "Netscape cookie file to send with the task")
 	saveCookies := fs.String("save-cookies", "", "write cookies seen during the task to this Netscape file")
 	ua := fs.String("user-agent", "", "user agent")
@@ -286,6 +292,8 @@ func cmdFetch(args []string) int {
 		SHA256: *sha, Retries: *retries, Dir: *dir, Name: *name,
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
 		Cookies: *cookiesFile, SaveCookies: *saveCookies, StripeMirrors: *stripeMirrors, Subtitles: *subtitles,
+		TLSCAFile: *tlsCAFile, TLSClientCert: *tlsClientCert, TLSClientKey: *tlsClientKey, TLSInsecureSkipVerify: *tlsInsecure,
+		Netrc: *netrc, NetrcFile: *netrcFile,
 		VerifyResume: *verifyResume, Mirrors: mirrors,
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
@@ -1024,6 +1032,8 @@ var optionsAllowedFields = map[string]bool{
 	"http2": true, "ed2kServerMetURL": true, "ed2kNodesDatURL": true, "maxBandwidth": true, "httpMode": true,
 	"h3Connections": true, "h3CongestionControl": true, "h3MaxStreamWindow": true, "h3MaxConnWindow": true,
 	"stripeMirrors": true, "subtitles": true,
+	"tlsCAFile": true, "tlsClientCert": true, "tlsClientKey": true, "tlsInsecureSkipVerify": true,
+	"netrc": true, "netrcFile": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
 	"jsRuntime": true, "nodePath": true,

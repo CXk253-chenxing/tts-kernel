@@ -42,6 +42,7 @@ type h3Tuning struct {
 	congestion      string
 	maxStreamWindow int64
 	maxConnWindow   int64
+	tlsConfig       *tls.Config // 任务级 TLS（CA/客户端证书/insecure）；nil=默认
 }
 
 func h3TuningFromOptions(opts Options) h3Tuning {
@@ -399,7 +400,10 @@ func (p *h3Pool) init() {
 		return
 	}
 	p.quicTr = &quic.Transport{Conn: udpConn}
-	tlsConf := h3TLSConfig
+	tlsConf := p.tuning.tlsConfig
+	if tlsConf == nil {
+		tlsConf = h3TLSConfig
+	}
 	if tlsConf == nil {
 		tlsConf = &tls.Config{MinVersion: tls.VersionTLS13, ClientSessionCache: tls.NewLRUClientSessionCache(64)}
 	}
