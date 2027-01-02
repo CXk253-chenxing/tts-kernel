@@ -60,6 +60,7 @@ type Options struct {
 	TLSInsecureSkipVerify    bool              `json:"tlsInsecureSkipVerify,omitempty"`    // 显式跳过 TLS 证书校验（危险，仅测试/受控环境；默认 false）
 	Netrc                    bool              `json:"netrc,omitempty"`                    // 使用 ~/.netrc（或 $NETRC）里的 host 凭据做 Basic Auth（请求未自带 Authorization 时）
 	NetrcFile                string            `json:"netrcFile,omitempty"`                // 自定义 netrc 文件路径（空=~/.netrc / $NETRC）
+	StartAtMs                int64             `json:"startAt,omitempty"`                  // 定时开始时间（Unix 毫秒；0=立即；到点前任务保持 queued）
 	Cookies                  string            `json:"cookies,omitempty"`                  // Netscape/curl 格式 Cookie 文件（任务开始时读取到私有 cookie jar）
 	SaveCookies              string            `json:"saveCookies,omitempty"`              // 任务结束时把本次见到的 Cookie 写回该文件（0600，Netscape 格式；空=不保存）
 	SSHHostKey               string            `json:"sshHostKey,omitempty"`               // SFTP 主机公钥（authorized_keys 行 / SHA256 指纹）

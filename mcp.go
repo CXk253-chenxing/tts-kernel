@@ -747,6 +747,7 @@ func mcpToolDefinitions() []map[string]any {
 			"tlsInsecureSkipVerify": map[string]any{"type": "boolean", "description": "显式跳过 TLS 证书校验（危险，仅测试/受控环境；默认 false）"},
 			"netrc":                 map[string]any{"type": "boolean", "description": "使用 ~/.netrc（或 $NETRC）里的 host 凭据做 Basic Auth（请求未自带 Authorization 时）"},
 			"netrcFile":             map[string]any{"type": "string", "description": "自定义 netrc 文件路径"},
+			"startAt":               map[string]any{"type": "integer", "description": "定时开始时间（Unix 毫秒；0/省略=立即；到点前任务保持 queued）"},
 			"saveCookies":           map[string]any{"type": "string", "description": "任务结束时把本次见到的 Cookie 写回该文件（0600；空=不保存）"},
 			"h3Connections":         map[string]any{"type": "integer", "description": "HTTP/3 每 host 并行 QUIC 连接数（0/省略=自动 min(4,connections)，1=单连接，2..16=显式）"},
 			"h3CongestionControl":   map[string]any{"type": "string", "enum": []string{"newreno", "prague"}, "description": "HTTP/3 拥塞控制（默认关闭=NewReno；prague 为实验性、需 ECN；quic-go 无 BBR）"},

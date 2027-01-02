@@ -154,6 +154,7 @@ func cmdFetch(args []string) int {
 	tlsInsecure := fs.Bool("tls-insecure", false, "explicitly skip TLS certificate verification (dangerous; testing/controlled env only)")
 	netrc := fs.Bool("netrc", false, "use ~/.netrc (or $NETRC) credentials for Basic Auth when the request has no Authorization header")
 	netrcFile := fs.String("netrc-file", "", "custom netrc file path")
+	startAt := fs.String("start-at", "", "delay start until: unix ms, RFC3339, or duration like 10m / 1h")
 	cookiesFile := fs.String("cookies", "", "Netscape cookie file to send with the task")
 	saveCookies := fs.String("save-cookies", "", "write cookies seen during the task to this Netscape file")
 	ua := fs.String("user-agent", "", "user agent")
@@ -293,7 +294,7 @@ func cmdFetch(args []string) int {
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
 		Cookies: *cookiesFile, SaveCookies: *saveCookies, StripeMirrors: *stripeMirrors, Subtitles: *subtitles,
 		TLSCAFile: *tlsCAFile, TLSClientCert: *tlsClientCert, TLSClientKey: *tlsClientKey, TLSInsecureSkipVerify: *tlsInsecure,
-		Netrc: *netrc, NetrcFile: *netrcFile,
+		Netrc: *netrc, NetrcFile: *netrcFile, StartAtMs: parseStartAtFlag(*startAt),
 		VerifyResume: *verifyResume, Mirrors: mirrors,
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
@@ -1033,7 +1034,7 @@ var optionsAllowedFields = map[string]bool{
 	"h3Connections": true, "h3CongestionControl": true, "h3MaxStreamWindow": true, "h3MaxConnWindow": true,
 	"stripeMirrors": true, "subtitles": true,
 	"tlsCAFile": true, "tlsClientCert": true, "tlsClientKey": true, "tlsInsecureSkipVerify": true,
-	"netrc": true, "netrcFile": true,
+	"netrc": true, "netrcFile": true, "startAt": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
 	"jsRuntime": true, "nodePath": true,
@@ -1213,6 +1214,27 @@ func cmdDetect(args []string) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(out)
+	return 0
+}
+
+// parseStartAtFlag 解析 --start-at：Unix 毫秒 / Unix 秒 / RFC3339 / 时长（如 10m、1h、30s）。
+func parseStartAtFlag(v string) int64 {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+		if n < 100000000000 { // 秒级时间戳（< 1e11 视为秒）
+			return n * 1000
+		}
+		return n
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t.UnixMilli()
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return time.Now().Add(d).UnixMilli()
+	}
 	return 0
 }
 

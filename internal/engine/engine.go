@@ -80,6 +80,9 @@ type Engine struct {
 
 	nameMu   sync.Mutex
 	reserved map[string]string // targetPath → taskID（防止并发任务选到同一文件名）
+
+	startTimerMu sync.Mutex
+	startTimer   *time.Timer // 定时任务（Options.StartAtMs）的下一次调度
 }
 
 type taskState struct {
@@ -353,7 +356,10 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	}
 	e.tasks[ts.task.ID] = ts
 	e.mu.Unlock()
-	if e.maxConcurrent > 0 {
+	if opts.StartAtMs > 0 && time.Now().UnixMilli() < opts.StartAtMs {
+		// 定时任务：到点前保持 queued，由 schedule 里的定时器触发。
+		e.schedule()
+	} else if e.maxConcurrent > 0 {
 		e.schedule()
 	} else {
 		e.startTask(ts)
@@ -362,41 +368,65 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	return &t, nil
 }
 
-// schedule 按优先级从 queued 任务中启动，直到 MaxConcurrent。
+// schedule 按优先级从 queued 任务中启动，直到 MaxConcurrent；定时任务（StartAtMs 未到）
+// 保持 queued 并登记下一次调度定时器。
 func (e *Engine) schedule() {
 	e.mu.Lock()
-	if e.maxConcurrent <= 0 {
-		e.mu.Unlock()
-		return
-	}
+	defer e.mu.Unlock()
+	now := time.Now()
 	running := 0
 	var waiting []*taskState
+	var earliest time.Time
 	for _, ts := range e.tasks {
 		ts.mu.Lock()
 		if ts.started {
 			running++
 		} else if ts.task.Status == StatusQueued {
-			waiting = append(waiting, ts)
+			if at := ts.task.Options.StartAtMs; at > 0 && time.UnixMilli(at).After(now) {
+				t := time.UnixMilli(at)
+				if earliest.IsZero() || t.Before(earliest) {
+					earliest = t
+				}
+			} else {
+				waiting = append(waiting, ts)
+			}
 		}
 		ts.mu.Unlock()
 	}
-	for _, ts := range waiting {
-		_ = ts
+	if !earliest.IsZero() {
+		e.armStartTimer(earliest)
 	}
 	if len(waiting) > 0 {
 		sortTasks(waiting)
 	}
 	for _, ts := range waiting {
-		if running >= e.maxConcurrent {
+		if e.maxConcurrent > 0 && running >= e.maxConcurrent {
 			break
 		}
 		ts.mu.Lock()
+		if ts.started || ts.task.Status != StatusQueued {
+			ts.mu.Unlock()
+			continue
+		}
 		ts.started = true
 		ts.mu.Unlock()
 		running++
 		e.startTask(ts)
 	}
-	e.mu.Unlock()
+}
+
+// armStartTimer 登记（或重置）下一次定时调度；到点后再调用 schedule 重新扫描。
+func (e *Engine) armStartTimer(at time.Time) {
+	delay := time.Until(at) + 20*time.Millisecond
+	if delay < 20*time.Millisecond {
+		delay = 20 * time.Millisecond
+	}
+	e.startTimerMu.Lock()
+	if e.startTimer != nil {
+		e.startTimer.Stop()
+	}
+	e.startTimer = time.AfterFunc(delay, func() { e.schedule() })
+	e.startTimerMu.Unlock()
 }
 
 func sortTasks(list []*taskState) {
@@ -619,8 +649,11 @@ func (e *Engine) Resume(id string) error {
 	ts.paused = false
 	ts.canceled = false
 	ts.task.Status = StatusQueued
+	startAt := ts.task.Options.StartAtMs
 	ts.mu.Unlock()
-	if e.maxConcurrent > 0 {
+	if startAt > 0 && time.Now().UnixMilli() < startAt {
+		e.schedule()
+	} else if e.maxConcurrent > 0 {
 		e.schedule()
 	} else {
 		e.startTask(ts)
