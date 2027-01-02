@@ -251,6 +251,9 @@ func cmdFetch(args []string) int {
 	for _, msg := range loadExtensions([]string(extensionFlag)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
 	}
+	for _, msg := range engine.LoadInstalledExtensions(*stateDir) {
+		fmt.Fprintln(os.Stderr, "已安装扩展加载失败:", msg)
+	}
 
 	emit := func(ev engine.Event) {
 		if *asJSON {
@@ -629,6 +632,9 @@ func cmdServe(args []string) int {
 	}
 	for _, msg := range loadExtensions([]string(serveExtensions)) {
 		fmt.Fprintln(os.Stderr, "扩展加载失败:", msg)
+	}
+	for _, msg := range engine.LoadInstalledExtensions(*stateDir) {
+		fmt.Fprintln(os.Stderr, "已安装扩展加载失败:", msg)
 	}
 	serveAllowedRoots, serveRootsErr := resolveAllowedDirs([]string(serveAllowDirs))
 	if serveRootsErr != nil {

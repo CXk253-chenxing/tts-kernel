@@ -57,7 +57,7 @@ stdin/stdout 上是行分隔的 JSON-RPC 2.0（MCP stdio transport）；stderr �
 | `resolve`（`chunk_download_resolve`） | 只解析不下载（视频页/播放列表/网盘分享/FTP 目录树/递归网页）；返回 `items`、`sharePage` 提示；敏感请求头脱敏 |
 | `bt`（`chunk_download_bt`） | BT 任务 tracker/peer/分片/流量/分享率统计；`detail=true` 附明细 |
 | `verify`（`chunk_download_verify`） | 校验本地文件：`path` + `checksum`（裸 hex / `algo:hex` / SRI） |
-| `extensions` | 列出已注册扩展与功能 |
+| `extensions` | 扩展管理：`action=list`（默认，列出扩展与功能）/ `install`（`manifest` 持久化到 `<stateDir>/extensions.json`，下次启动自动加载）/ `uninstall`（`name`）/ `test`（校验 command 可执行）/ `validate`（仅校验不注册）；`manifest` 可为单扩展对象、数组或 `{extensions:[...]}` |
 | `protocols` | 列出支持的协议及实现状态 |
 | `config`（`settings` / `chunk_download_config`） | 运行时开关/默认值：`action` 为 `get`/`set`/`unset`/`toggle`/`reset`，`key` 为开关名，`value` 为 `set` 的值；持久化到 `stateDir/settings.json` |
 | `rpc`（`chunk_download_rpc` / `aria2`） | 按需启动/查看/停止 aria2 JSON-RPC 兼容端点：`action` 为 `start`/`status`/`stop`（默认 `status`），`listen` 默认 `127.0.0.1:6800`，`secret` 为 aria2 `--rpc-secret` 风格令牌；**非回环监听必须提供 `secret`**（fail-closed），回执不回显 secret。端点与 MCP 共用同一个引擎与任务 |

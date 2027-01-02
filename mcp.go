@@ -58,6 +58,7 @@ type mcpServer struct {
 	defaultDir   string
 	allowHTML    bool
 	hub          *rpcHub
+	stateDir     string
 }
 
 type mcpServerConfig struct {
@@ -65,10 +66,11 @@ type mcpServerConfig struct {
 	defaultDir   string
 	allowHTML    bool
 	hub          *rpcHub
+	stateDir     string
 }
 
 func newMCPServer(eng *engine.Engine, cfg mcpServerConfig) *mcpServer {
-	return &mcpServer{eng: eng, allowedRoots: cfg.allowedRoots, defaultDir: cfg.defaultDir, allowHTML: cfg.allowHTML, hub: cfg.hub}
+	return &mcpServer{eng: eng, allowedRoots: cfg.allowedRoots, defaultDir: cfg.defaultDir, allowHTML: cfg.allowHTML, hub: cfg.hub, stateDir: cfg.stateDir}
 }
 
 func mcpToolText(s string) mcpToolResult {
@@ -181,7 +183,7 @@ func (s *mcpServer) handleToolCall(raw json.RawMessage) (any, *mcpRPCError) {
 	case "verify":
 		return s.toolVerify(args), nil
 	case "extensions":
-		return mcpToolOK(map[string]any{"extensions": engine.ListExtensions(), "features": engine.ListFeatures()}), nil
+		return s.toolExtensions(args), nil
 	case "protocols":
 		return mcpToolOK(map[string]any{"protocols": engine.Protocols()}), nil
 	case "config":
@@ -613,6 +615,116 @@ func (s *mcpServer) toolRPC(args map[string]json.RawMessage) mcpToolResult {
 // ---- tool definitions ----
 
 // toolConfig 是 MCP 的运行时开关/默认值工具：get/set/unset/toggle/reset。
+// toolExtensions 管理扩展：action=list（默认）/ install / uninstall / test / validate。
+// install 会把扩展持久化到 <stateDir>/extensions.json（同 name 覆盖），下次启动自动加载。
+func (s *mcpServer) toolExtensions(args map[string]json.RawMessage) mcpToolResult {
+	action := strings.ToLower(strings.TrimSpace(mcpString(args, "action")))
+	if action == "" {
+		action = "list"
+	}
+	parseManifests := func() ([]engine.Extension, error) {
+		raw, ok := args["manifest"]
+		if !ok || len(raw) == 0 {
+			return nil, fmt.Errorf("缺少 manifest（扩展清单 JSON 对象，或 {extensions:[...]}）")
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(trimmed, "[") {
+			var list []engine.Extension
+			if err := json.Unmarshal(raw, &list); err != nil {
+				return nil, fmt.Errorf("manifest 不是有效扩展数组: %w", err)
+			}
+			return list, nil
+		}
+		var m struct {
+			Extensions []engine.Extension `json:"extensions"`
+		}
+		if err := json.Unmarshal(raw, &m); err == nil && len(m.Extensions) > 0 {
+			return m.Extensions, nil
+		}
+		var one engine.Extension
+		if err := json.Unmarshal(raw, &one); err != nil {
+			return nil, fmt.Errorf("manifest 不是有效扩展对象: %w", err)
+		}
+		return []engine.Extension{one}, nil
+	}
+	switch action {
+	case "list":
+		return mcpToolOK(map[string]any{"extensions": engine.ListExtensions(), "features": engine.ListFeatures()})
+	case "install":
+		exts, err := parseManifests()
+		if err != nil {
+			return mcpToolText(err.Error())
+		}
+		installed := make([]engine.Extension, 0, len(exts))
+		for _, ext := range exts {
+			norm, ierr := engine.InstallExtension(s.stateDir, ext)
+			if ierr != nil {
+				return mcpToolText("安装扩展失败: " + ierr.Error())
+			}
+			installed = append(installed, norm)
+		}
+		return mcpToolOK(map[string]any{"ok": true, "installed": installed, "extensions": engine.ListExtensions()})
+	case "uninstall":
+		name := strings.TrimSpace(mcpString(args, "name"))
+		if name == "" {
+			return mcpToolText("uninstall 需要 name")
+		}
+		existed, err := engine.UninstallExtension(s.stateDir, name)
+		if err != nil {
+			return mcpToolText("卸载扩展失败: " + err.Error())
+		}
+		return mcpToolOK(map[string]any{"ok": true, "removed": existed, "extensions": engine.ListExtensions()})
+	case "test":
+		exts, err := parseManifests()
+		if err != nil {
+			// 允许按 name 测试已注册扩展
+			name := strings.TrimSpace(mcpString(args, "name"))
+			if name == "" {
+				return mcpToolText(err.Error())
+			}
+			for _, ext := range engine.ListExtensions() {
+				if ext.Name == name {
+					exts = []engine.Extension{ext}
+					err = nil
+					break
+				}
+			}
+			if err != nil {
+				return mcpToolText("找不到扩展: " + name)
+			}
+		}
+		results := make([]map[string]any, 0, len(exts))
+		for _, ext := range exts {
+			norm, terr := engine.TestExtension(ext)
+			item := map[string]any{"name": norm.Name, "ok": terr == nil}
+			if terr != nil {
+				item["error"] = terr.Error()
+			}
+			results = append(results, item)
+		}
+		return mcpToolOK(map[string]any{"ok": true, "results": results})
+	case "validate":
+		exts, err := parseManifests()
+		if err != nil {
+			return mcpToolText(err.Error())
+		}
+		out := make([]map[string]any, 0, len(exts))
+		for _, ext := range exts {
+			norm, verr := engine.ValidateExtension(ext)
+			item := map[string]any{"name": norm.Name, "ok": verr == nil}
+			if verr != nil {
+				item["error"] = verr.Error()
+			} else {
+				item["extension"] = norm
+			}
+			out = append(out, item)
+		}
+		return mcpToolOK(map[string]any{"ok": true, "results": out})
+	default:
+		return mcpToolText("不支持的动作: " + action + "（可用 list/install/uninstall/test/validate）")
+	}
+}
+
 func (s *mcpServer) toolConfig(args map[string]json.RawMessage) mcpToolResult {
 	action := strings.ToLower(mcpString(args, "action"))
 	if action == "" {
@@ -820,7 +932,11 @@ func mcpToolDefinitions() []map[string]any {
 		"required":             []string{"path", "checksum"},
 		"additionalProperties": true,
 	}
-	extSchema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": true}
+	extSchema := map[string]any{"type": "object", "properties": map[string]any{
+		"action":   map[string]any{"type": "string", "enum": []string{"list", "install", "uninstall", "test", "validate"}, "description": "动作（默认 list）"},
+		"manifest": map[string]any{"type": "object", "additionalProperties": true, "description": "扩展清单：单扩展对象 / 数组 / {extensions:[...]}"},
+		"name":     map[string]any{"type": "string", "description": "uninstall / test 时的扩展名"},
+	}, "additionalProperties": true}
 
 	defs := []map[string]any{
 		{"name": "download", "description": "创建下载任务（支持 HTTP/FTP/SFTP/Metalink/HLS/DASH/BT/ED2K、镜像、校验、解析器、递归、解压/分类/脚本/webhook、BT 做种）；默认立即返回任务 id，waitMs>0 等待完成。", "inputSchema": downloadSchema},
@@ -831,7 +947,7 @@ func mcpToolDefinitions() []map[string]any {
 		{"name": "resolve", "description": "只解析不下载：视频页/播放列表/网盘分享/FTP 目录树/递归网页；返回直链列表、relDir、sharePage 提示；敏感请求头脱敏。", "inputSchema": resolveSchema},
 		{"name": "bt", "description": "查看 BT 任务的 tracker/peer/分片/流量/分享率统计。", "inputSchema": btSchema},
 		{"name": "verify", "description": "校验本地文件摘要（md5/sha1/sha256/sha512）。", "inputSchema": verifySchema},
-		{"name": "extensions", "description": "列出已注册的扩展与功能。", "inputSchema": extSchema},
+		{"name": "extensions", "description": "扩展管理：action=list（默认，列出扩展与功能）/ install（manifest 持久化到 stateDir/extensions.json）/ uninstall（name）/ test（校验 command 可执行）/ validate（仅校验不注册）。", "inputSchema": extSchema},
 		{"name": "protocols", "description": "列出支持的协议及其实现状态。", "inputSchema": extSchema},
 		{"name": "rpc", "description": "启动/查看/停止 aria2 JSON-RPC 兼容端点（供 AriaNg/aria2 脚本等客户端连接）。action=start 时默认监听 127.0.0.1:6800，可传 listen/secret；非回环监听必须提供 secret。status 查看运行中的端点；stop 停止（listen 省略或 all 停止全部）。", "inputSchema": map[string]any{
 			"type": "object",
@@ -920,7 +1036,10 @@ func cmdMCP(args []string) int {
 	hub := newRPCHub(eng, *stateDir)
 	rpcHubPtr.Store(hub)
 	defer hub.stopAll()
-	srv := newMCPServer(eng, mcpServerConfig{allowedRoots: roots, defaultDir: *defaultDir, allowHTML: *allowHTML, hub: hub})
+	for _, msg := range engine.LoadInstalledExtensions(*stateDir) {
+		fmt.Fprintln(os.Stderr, "已安装扩展加载失败:", msg)
+	}
+	srv := newMCPServer(eng, mcpServerConfig{allowedRoots: roots, defaultDir: *defaultDir, allowHTML: *allowHTML, hub: hub, stateDir: *stateDir})
 	if addr := strings.TrimSpace(*httpListen); addr != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

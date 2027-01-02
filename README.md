@@ -60,7 +60,7 @@ tts-kernel version
 ```
 
 - **NDJSON `serve` op**：`add`、`list`、`pause`、`resume`、`cancel`、`retry`、`remove`、`limit`、`resolve`、`getdir`、`setdir`、`version`、`btstats`、`extensions`、`register`、`unregister`、`rpc-start`、`rpc-status`、`rpc-stop`、`shutdown`；事件 `progress`/`state`/`added`/`ok`/`error`/`resolved`/`version`/`rpc`；请求带 `rid` 时回执回显。
-- **MCP 工具**：`download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`、`protocols`、`config`、`rpc`；别名 `chunk_download*`、`list`、`settings`、`aria2`。
+- **MCP 工具**：`download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`（list/install/uninstall/test/validate，安装持久化到 `<stateDir>/extensions.json`）、`protocols`、`config`、`rpc`；别名 `chunk_download*`、`list`、`settings`、`aria2`。
 - **aria2 JSON-RPC**：支持 HTTP、**WebSocket**（`ws://…/jsonrpc`）与 **XML-RPC**（`POST /rpc`）；`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等；默认 `127.0.0.1:6800/jsonrpc`。
 - **定时开始**：`startAt`（Unix 毫秒；CLI `--start-at` 支持 Unix 秒/毫秒、RFC3339 或 `10m` 这类时长）：到点前任务保持 `queued`，到点自动开始；`--resume`/手动 resume 也遵守该时间。
 - **DASH 音轨**：`audioLang`（空=最高码率；如 `zh`/`en`，前缀匹配 `zh-Hans`）；不存在的语言回退最高码率。
