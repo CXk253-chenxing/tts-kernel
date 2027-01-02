@@ -11,11 +11,11 @@
 
 ## 功能
 
-- **协议**：HTTP/HTTPS（HTTP/1.1 与 HTTP/2 小样本测速自动择优；可选 **HTTP/3（QUIC）**，`httpMode: "h3"` / `--http3`，弱网优先、失败自动回退 h1/h2）、FTP/FTPS/FTPES、SFTP、Metalink（`.meta4`）、HLS（VOD + 直播、AES-128 分片流式解密、码率选择、字幕轨下载）、DASH（SegmentTemplate/List/Base、`$Time$`、音视频双轨并行、按大小自动选择纯 Go/Rust 流式合并、ffmpeg 兜底、字幕轨下载）、BitTorrent（`.torrent`/magnet、选文件、做种、tracker 订阅）、ED2K（server.met + KAD）。
+- **协议**：HTTP/HTTPS（HTTP/1.1 与 HTTP/2 小样本测速自动择优；可选 **HTTP/3（QUIC）**，`httpMode: "h3"` / `--http3`，弱网优先、失败自动回退 h1/h2）、FTP/FTPS/FTPES、SFTP、Metalink（`.meta4`）、HLS（VOD + 直播、AES-128 分片流式解密、码率选择、字幕轨下载、拼接预分配 + 分片并发 pwrite）、DASH（SegmentTemplate/List/Base、`$Time$`、音视频双轨并行、按大小自动选择纯 Go/Rust 流式合并、ffmpeg 兜底、字幕轨下载、拼接预分配 + 分片并发 pwrite）、BitTorrent（`.torrent`/magnet、选文件、做种、tracker 订阅）、ED2K（server.met + KAD）。
 - **分片与续传**：默认 16 连接（1–64 可调）、工作窃取、断点续传、可选按段 SHA-256 校验（`verifyResume`）；FTP 多连接分段（REST 不支持时回退单连接）。
 - **多源镜像**：探测延迟排序 + 故障切换；`stripeMirrors` 条带化（Range 分片轮流分给多个镜像源并行下载，失败/慢源降权；条带化时 ETag 不一致的镜像会被剔除）；`autoMirror` 按前缀生成；`githubMirror`/`githubMirrorAuto`；Metalink 首源失败回退。
 - **限速与队列**：任务级 + 全局（HTTP 系 / HLS / DASH / BT），运行中可热改；批量最多 50 条；优先级；超时/重试/失败清理。
-- **TLS/认证**：`tlsCAFile`（自定义 CA PEM，替代系统根证书）、`tlsClientCert`/`tlsClientKey`（mTLS 客户端证书）、`tlsInsecureSkipVerify`（显式跳过校验，危险，默认 false）；`netrc`/`netrcFile`（`~/.netrc` 或自定义 netrc 的 host 凭据做 Basic Auth，请求未自带 Authorization 时生效）；`digestAuth`（收到 401 + `WWW-Authenticate: Digest` 时按 RFC 2617/7616 计算 Digest Authorization 重试一次，支持 MD5/MD5-sess/SHA-256/SHA-256-sess 与 qop=auth；凭据取自 URL userinfo 或 netrc；仅 GET/HEAD）。HSTS/OCSP、NTLM 暂未做。
+- **TLS/认证**：`tlsCAFile`（自定义 CA PEM，替代系统根证书）、`tlsClientCert`/`tlsClientKey`（mTLS 客户端证书）、`tlsInsecureSkipVerify`（显式跳过校验，危险，默认 false）；`netrc`/`netrcFile`（`~/.netrc` 或自定义 netrc 的 host 凭据做 Basic Auth，请求未自带 Authorization 时生效）；`digestAuth`（收到 401 + `WWW-Authenticate: Digest` 时按 RFC 2617/7616 计算 Digest Authorization 重试一次，支持 MD5/MD5-sess/SHA-256/SHA-256-sess 与 qop=auth；凭据取自 URL userinfo 或 netrc；仅 GET/HEAD）；`ntlmAuth`（服务器要求 NTLM/Negotiate 时自动完成 NTLMv2 握手，凭据来自 URL userinfo 或 netrc；仅 NTLMv2）。HSTS/OCSP 暂未做。
 - **代理**：HTTP/HTTPS 与 **SOCKS5/SOCKS5H**（含用户名/密码认证；`socks5h` 由代理解析 DNS）。配置代理时 HTTP/3 自动回退 h1/h2；代理目标 SSRF 策略与 HTTP 代理一致。
 - **Cookie / 登录态**：`cookies`（Netscape/curl 格式文件，任务开始时读入**任务私有** cookie jar）与 `saveCookies`（任务结束时把本次见到的 Cookie 原子写回，0600）；重定向/子请求按 cookie 域规则自动携带，跨 host 不泄漏；浏览器 Cookie 导入由插件/宿主侧完成，内核不读取浏览器数据库。
 - **压缩编码**：非 Range 的文本/清单/小文件请求自动协商并解压 `gzip`/`br`/`zstd`（多层编码按列表顺序解码）；Range 分段仍强制 identity；单流下载遇到无视协商的压缩响应也会自动解压（总大小以解压后为准）。
@@ -63,6 +63,7 @@ tts-kernel version
 - **MCP 工具**：`download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`（list/install/uninstall/test/validate，安装持久化到 `<stateDir>/extensions.json`）、`protocols`、`config`、`rpc`；别名 `chunk_download*`、`list`、`settings`、`aria2`。
 - **aria2 JSON-RPC**：支持 HTTP、**WebSocket**（`ws://…/jsonrpc`）与 **XML-RPC**（`POST /rpc`）；`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等；默认 `127.0.0.1:6800/jsonrpc`。
 - **定时开始**：`startAt`（Unix 毫秒；CLI `--start-at` 支持 Unix 秒/毫秒、RFC3339 或 `10m` 这类时长）：到点前任务保持 `queued`，到点自动开始；`--resume`/手动 resume 也遵守该时间。
+- **分时计划**：`scheduleWindows` 设置（本地时间窗数组 `[{start,end,days,rate,pause}]`；`config set scheduleWindows '[...]'`、MCP `config` 或 `serve --schedule-windows`）：窗口内限速或暂停（暂停时排队任务不启动、运行中任务暂停），窗口外恢复基础全局限速；跨午夜 `end <= start`、`days` 按开始日判断；用户手动暂停/取消不会被窗口结束自动恢复。
 - **DASH 音轨**：`audioLang`（空=最高码率；如 `zh`/`en`，前缀匹配 `zh-Hans`）；不存在的语言回退最高码率。
 - **字幕**：HLS/DASH 传 `subtitles`（`all` 或逗号分隔语言码如 `zh,en`）下载字幕轨到 `<name>.<lang>.vtt`（合并 WebVTT 分片、只保留一个 WEBVTT 头；失败记录到 `postStatus` 不中断主下载）。
 - **配置 key**：`allowPrivateNetwork`、`blockPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`（http/https/socks5/socks5h）、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。

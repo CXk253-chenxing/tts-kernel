@@ -83,6 +83,12 @@ type Engine struct {
 
 	startTimerMu sync.Mutex
 	startTimer   *time.Timer // 定时任务（Options.StartAtMs）的下一次调度
+
+	schedMu      sync.Mutex
+	schedRunMu   sync.Mutex // 串行化分时计划的应用（节拍/设置变更）
+	schedStop    chan struct{}
+	schedPaused  map[string]bool // 由暂停窗口暂停的任务（窗口结束后只恢复这些）
+	schedPauseOn bool            // 当前是否处于暂停窗口（applyScheduleAt 维护）
 }
 
 type taskState struct {
@@ -359,7 +365,7 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 	if opts.StartAtMs > 0 && time.Now().UnixMilli() < opts.StartAtMs {
 		// 定时任务：到点前保持 queued，由 schedule 里的定时器触发。
 		e.schedule()
-	} else if e.maxConcurrent > 0 {
+	} else if e.maxConcurrent > 0 || e.schedulePauseActive() {
 		e.schedule()
 	} else {
 		e.startTask(ts)
@@ -373,6 +379,10 @@ func (e *Engine) Add(url string, opts Options) (*Task, error) {
 func (e *Engine) schedule() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.schedulePauseActive() {
+		// 暂停窗口内不启动排队任务；窗口结束后由 applyScheduleAt 重新调度。
+		return
+	}
 	now := time.Now()
 	running := 0
 	var waiting []*taskState
@@ -569,7 +579,13 @@ func (e *Engine) run(ts *taskState, ctx context.Context, cancel context.CancelFu
 }
 
 // Pause 暂停任务（保留已下载数据）。已结束的任务返回错误；已暂停则幂等。
+// 用户手动暂停会取消该任务的“分时窗口暂停”标记，窗口结束后不会被自动恢复。
 func (e *Engine) Pause(id string) error {
+	e.clearSchedPaused(id)
+	return e.pauseTask(id)
+}
+
+func (e *Engine) pauseTask(id string) error {
 	ts := e.get(id)
 	if ts == nil {
 		return fmt.Errorf("task %s not found", id)
@@ -635,8 +651,13 @@ func (e *Engine) Cancel(id string) error {
 	return nil
 }
 
-// Resume 从暂停处继续。
+// Resume 从暂停处继续。用户手动恢复会清除“分时窗口暂停”标记。
 func (e *Engine) Resume(id string) error {
+	e.clearSchedPaused(id)
+	return e.resumeTask(id)
+}
+
+func (e *Engine) resumeTask(id string) error {
 	ts := e.get(id)
 	if ts == nil {
 		return fmt.Errorf("task %s not found", id)
@@ -653,7 +674,7 @@ func (e *Engine) Resume(id string) error {
 	ts.mu.Unlock()
 	if startAt > 0 && time.Now().UnixMilli() < startAt {
 		e.schedule()
-	} else if e.maxConcurrent > 0 {
+	} else if e.maxConcurrent > 0 || e.schedulePauseActive() {
 		e.schedule()
 	} else {
 		e.startTask(ts)
@@ -766,7 +787,8 @@ func (e *Engine) Retry(id string) error {
 	ts.paused = false
 	ts.canceled = false
 	ts.mu.Unlock()
-	if e.maxConcurrent > 0 {
+	e.clearSchedPaused(id)
+	if e.maxConcurrent > 0 || e.schedulePauseActive() {
 		e.schedule()
 	} else {
 		e.startTask(ts)
@@ -815,7 +837,16 @@ func (e *Engine) releaseReserved(dir, name, id string) {
 }
 
 // SetGlobalRate 同时更新 HTTP 系全局限速器与 BT 的全局 limiter。
+// 该值成为基础全局限速（分时计划窗口外恢复到此值）。
 func (e *Engine) SetGlobalRate(limit int64) {
+	e.settingsMu.Lock()
+	e.baseGlobalRate = limit
+	e.settingsMu.Unlock()
+	e.setGlobalRateRaw(limit)
+}
+
+// setGlobalRateRaw 只更新运行时限速器，不改变基础全局限速（分时计划/设置应用使用）。
+func (e *Engine) setGlobalRateRaw(limit int64) {
 	e.globalLim.SetRate(limit)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -853,7 +884,7 @@ func (e *Engine) SetMaxConcurrent(n int) {
 	e.mu.Lock()
 	e.maxConcurrent = n
 	e.mu.Unlock()
-	if n > 0 {
+	if n > 0 || e.schedulePauseActive() {
 		e.schedule()
 	} else {
 		// 不限并发：把排队中的任务全部启动

@@ -958,7 +958,7 @@ func mcpToolDefinitions() []map[string]any {
 			},
 			"additionalProperties": true,
 		}},
-		{"name": "config", "description": "运行时开关/默认值：get 查看；set/toggle/unset/reset 修改（持久化到 stateDir/settings.json，立即生效）；支持 allowPrivateNetwork/allowHTML/maxConcurrent/globalRate/hostLimit/connections/minSegmentSize/httpMode/muxMode/proxy/autoProxy/resolver/jsRuntime/githubMirrorAuto/verifyResume/fsync/autoExtract/autoClassify/autoSeed/btUpload/ftpsInsecure/autoMirror/githubMirror/category。", "inputSchema": map[string]any{
+		{"name": "config", "description": "运行时开关/默认值：get 查看；set/toggle/unset/reset 修改（持久化到 stateDir/settings.json，立即生效）；支持 allowPrivateNetwork/allowHTML/maxConcurrent/globalRate/hostLimit/connections/minSegmentSize/httpMode/muxMode/proxy/autoProxy/resolver/jsRuntime/githubMirrorAuto/verifyResume/fsync/autoExtract/autoClassify/autoSeed/btUpload/ftpsInsecure/autoMirror/githubMirror/category/scheduleWindows（分时计划：本地时间窗数组 [{start,end,days,rate,pause}]，窗口内限速或暂停，窗口外恢复基础全局限速）。", "inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"action": map[string]any{"type": "string", "enum": []string{"get", "set", "unset", "toggle", "reset"}, "description": "动作（默认 get）"},

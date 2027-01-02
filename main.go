@@ -155,6 +155,8 @@ func cmdFetch(args []string) int {
 	tlsInsecure := fs.Bool("tls-insecure", false, "explicitly skip TLS certificate verification (dangerous; testing/controlled env only)")
 	netrc := fs.Bool("netrc", false, "use ~/.netrc (or $NETRC) credentials for Basic Auth when the request has no Authorization header")
 	netrcFile := fs.String("netrc-file", "", "custom netrc file path")
+	digestAuth := fs.Bool("digest-auth", false, "answer HTTP Digest auth challenges (401) using URL/netrc credentials")
+	ntlmAuth := fs.Bool("ntlm-auth", false, "perform NTLMv2 authentication when the server requests NTLM/Negotiate (credentials from URL/netrc)")
 	startAt := fs.String("start-at", "", "delay start until: unix ms, RFC3339, or duration like 10m / 1h")
 	cookiesFile := fs.String("cookies", "", "Netscape cookie file to send with the task")
 	saveCookies := fs.String("save-cookies", "", "write cookies seen during the task to this Netscape file")
@@ -298,7 +300,7 @@ func cmdFetch(args []string) int {
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
 		Cookies: *cookiesFile, SaveCookies: *saveCookies, StripeMirrors: *stripeMirrors, Subtitles: *subtitles, AudioLang: *audioLang,
 		TLSCAFile: *tlsCAFile, TLSClientCert: *tlsClientCert, TLSClientKey: *tlsClientKey, TLSInsecureSkipVerify: *tlsInsecure,
-		Netrc: *netrc, NetrcFile: *netrcFile, StartAtMs: parseStartAtFlag(*startAt),
+		Netrc: *netrc, NetrcFile: *netrcFile, DigestAuth: *digestAuth, NTLMAuth: *ntlmAuth, StartAtMs: parseStartAtFlag(*startAt),
 		VerifyResume: *verifyResume, Mirrors: mirrors,
 		Checksum: *checksum, TimeoutMs: *timeoutMs, CleanupOnFailure: *cleanup, AutoMirror: *autoMirror,
 		AutoProxy: *autoProxy,
@@ -627,6 +629,7 @@ func cmdServe(args []string) int {
 	fs.Var(&serveAllowDirs, "allow-dir", "restrict download dirs to these roots (repeatable; empty = unrestricted)")
 	serveAllowPrivate := fs.Bool("allow-private", false, "with SSRF guard enabled, allow private/loopback network targets")
 	serveBlockPrivate := fs.Bool("block-private", false, "enable SSRF guard: block private/loopback/link-local/metadata targets (default false: allowed)")
+	scheduleWindows := fs.String("schedule-windows", "", "time-window schedule JSON array (local time): [{start,end,days,rate,pause}]")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -697,6 +700,12 @@ func cmdServe(args []string) int {
 		}
 		write(ev)
 	})
+	if strings.TrimSpace(*scheduleWindows) != "" {
+		if err := eng.SetSetting("scheduleWindows", strings.TrimSpace(*scheduleWindows)); err != nil {
+			fmt.Fprintln(os.Stderr, "schedule-windows 配置无效:", err)
+			return 2
+		}
+	}
 	hub := newRPCHub(eng, *stateDir)
 	rpcHubPtr.Store(hub)
 	defer hub.stopAll()

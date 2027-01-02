@@ -3,6 +3,7 @@ module tts-kernel
 go 1.26.12
 
 require (
+	github.com/Azure/go-ntlmssp v0.1.1
 	github.com/Eyevinn/mp4ff v0.41.0
 	github.com/anacrolix/torrent v1.66.2
 	github.com/andybalholm/brotli v1.2.2

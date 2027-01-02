@@ -129,10 +129,10 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 	allowLoopback := allowPrivate || originLoopback(opts.originHost)
 	// 跨任务复用 Transport/Client：批量/顺序小文件不再每个任务都新建连接池和 TLS 会话，
 	// 可复用已有连接与 TLS session ticket。缓存键覆盖所有影响安全策略/路由的选项。
-	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v|tls=%s|tlsCert=%s|tlsInsecure=%v|netrc=%v|netrcFile=%s|digest=%v",
+	cacheKey := fmt.Sprintf("h2=%v|h3=%v|h3n=%d|h3cc=%s|h3sw=%d|h3cw=%d|priv=%v|loop=%v|proxy=%s|auto=%v|tls=%s|tlsCert=%s|tlsInsecure=%v|netrc=%v|netrcFile=%s|digest=%v|ntlm=%v",
 		useH2, useH3, h3Count, h3Tune.congestion, h3Tune.maxStreamWindow, h3Tune.maxConnWindow,
 		allowPrivate, allowLoopback, opts.Proxy, opts.AutoProxy,
-		opts.TLSCAFile, opts.TLSClientCert, opts.TLSInsecureSkipVerify, opts.Netrc, opts.NetrcFile, opts.DigestAuth)
+		opts.TLSCAFile, opts.TLSClientCert, opts.TLSInsecureSkipVerify, opts.Netrc, opts.NetrcFile, opts.DigestAuth, opts.NTLMAuth)
 	if opts.AutoProxy {
 		cacheKey += "|overseas=" + strings.Join(e.overseasHosts, ",")
 	}
@@ -230,11 +230,18 @@ func (e *Engine) clientFor(opts Options) *http.Client {
 		}
 		if entries, nerr := parseNetrc(np); nerr == nil && len(entries) > 0 {
 			netrcEntries = entries
-			rt = &netrcTransport{next: rt, entries: entries}
+			// NTLM 模式下由 ntlmTransport 统一注入凭据（Negotiator 需要 BasicAuth 作为凭据载体），
+			// 不能让 netrcTransport 在每次握手请求上抢着加 Basic 头。
+			if !opts.NTLMAuth {
+				rt = &netrcTransport{next: rt, entries: entries}
+			}
 		}
 	}
 	if opts.DigestAuth {
 		rt = &digestTransport{next: rt, netrc: netrcEntries, enabled: true}
+	}
+	if opts.NTLMAuth {
+		rt = &ntlmTransport{next: rt, entries: netrcEntries}
 	}
 	client := withRedirectPolicy(&http.Client{Transport: rt})
 	e.clientMu.Lock()

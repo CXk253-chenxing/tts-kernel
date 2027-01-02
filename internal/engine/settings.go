@@ -7,36 +7,38 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Settings 是可通过 CLI/MCP 在运行期切换的全局默认/开关（持久化到 <stateDir>/settings.json）。
 // 指针字段用于区分「未设置」与「显式设为 false/0」；未设置的项回退到引擎/代码默认值。
 type Settings struct {
-	AllowPrivateNetwork *bool   `json:"allowPrivateNetwork,omitempty"`
-	BlockPrivateNetwork *bool   `json:"blockPrivateNetwork,omitempty"`
-	AllowHTML           *bool   `json:"allowHTML,omitempty"`
-	MaxConcurrent       *int    `json:"maxConcurrent,omitempty"`
-	GlobalRate          *int64  `json:"globalRate,omitempty"`
-	HostLimit           *int    `json:"hostLimit,omitempty"`
-	Connections         *int    `json:"connections,omitempty"`
-	MinSegmentSize      *int64  `json:"minSegmentSize,omitempty"`
-	HTTPMode            *string `json:"httpMode,omitempty"`
-	MuxMode             *string `json:"muxMode,omitempty"`
-	Proxy               *string `json:"proxy,omitempty"`
-	AutoProxy           *bool   `json:"autoProxy,omitempty"`
-	Resolver            *string `json:"resolver,omitempty"`
-	JSRuntime           *string `json:"jsRuntime,omitempty"`
-	GitHubMirrorAuto    *bool   `json:"githubMirrorAuto,omitempty"`
-	VerifyResume        *bool   `json:"verifyResume,omitempty"`
-	Fsync               *bool   `json:"fsync,omitempty"`
-	AutoExtract         *bool   `json:"autoExtract,omitempty"`
-	AutoClassify        *bool   `json:"autoClassify,omitempty"`
-	AutoSeed            *bool   `json:"autoSeed,omitempty"`
-	BTUpload            *bool   `json:"btUpload,omitempty"`
-	FTPSInsecure        *bool   `json:"ftpsInsecure,omitempty"`
-	AutoMirror          *bool   `json:"autoMirror,omitempty"`
-	GithubMirror        *string `json:"githubMirror,omitempty"`
-	Category            *string `json:"category,omitempty"`
+	AllowPrivateNetwork *bool            `json:"allowPrivateNetwork,omitempty"`
+	BlockPrivateNetwork *bool            `json:"blockPrivateNetwork,omitempty"`
+	AllowHTML           *bool            `json:"allowHTML,omitempty"`
+	MaxConcurrent       *int             `json:"maxConcurrent,omitempty"`
+	GlobalRate          *int64           `json:"globalRate,omitempty"`
+	HostLimit           *int             `json:"hostLimit,omitempty"`
+	Connections         *int             `json:"connections,omitempty"`
+	MinSegmentSize      *int64           `json:"minSegmentSize,omitempty"`
+	HTTPMode            *string          `json:"httpMode,omitempty"`
+	MuxMode             *string          `json:"muxMode,omitempty"`
+	Proxy               *string          `json:"proxy,omitempty"`
+	AutoProxy           *bool            `json:"autoProxy,omitempty"`
+	Resolver            *string          `json:"resolver,omitempty"`
+	JSRuntime           *string          `json:"jsRuntime,omitempty"`
+	GitHubMirrorAuto    *bool            `json:"githubMirrorAuto,omitempty"`
+	VerifyResume        *bool            `json:"verifyResume,omitempty"`
+	Fsync               *bool            `json:"fsync,omitempty"`
+	AutoExtract         *bool            `json:"autoExtract,omitempty"`
+	AutoClassify        *bool            `json:"autoClassify,omitempty"`
+	AutoSeed            *bool            `json:"autoSeed,omitempty"`
+	BTUpload            *bool            `json:"btUpload,omitempty"`
+	FTPSInsecure        *bool            `json:"ftpsInsecure,omitempty"`
+	AutoMirror          *bool            `json:"autoMirror,omitempty"`
+	GithubMirror        *string          `json:"githubMirror,omitempty"`
+	Category            *string          `json:"category,omitempty"`
+	ScheduleWindows     []ScheduleWindow `json:"scheduleWindows,omitempty"`
 }
 
 // SettingSpec 描述一个可切换开关的类型和合法值（给 CLI/MCP 的提示信息）。
@@ -74,6 +76,7 @@ func SupportedSettings() map[string]SettingSpec {
 		"autoMirror":          {Type: "bool", Description: "新任务默认按 mirror-prefix 生成镜像候选"},
 		"githubMirror":        {Type: "string", Description: "新任务默认 GitHub 镜像前缀（如 https://gh-proxy.com/）"},
 		"category":            {Type: "string", Description: "新任务默认分类子目录（留空不分类）"},
+		"scheduleWindows":     {Type: "windows", Description: "分时计划（本地时间窗数组）：[{start:\"HH:MM\",end:\"HH:MM\",days:[1..7],rate:字节/秒,pause:bool}]；窗口内限速或暂停（暂停时排队任务不启动），窗口外恢复基础全局限速；跨午夜 End<=Start，days 按开始日判断；最多 64 条"},
 	}
 }
 
@@ -206,6 +209,10 @@ func settingValueFromSettings(s *Settings, key string) (any, bool) {
 		if s.Category != nil {
 			return *s.Category, true
 		}
+	case "scheduleWindows":
+		if s.ScheduleWindows != nil {
+			return s.ScheduleWindows, true
+		}
 	}
 	return nil, false
 }
@@ -287,6 +294,9 @@ func settingValueToSettings(s *Settings, key string, value any) {
 	case "category":
 		v := value.(string)
 		s.Category = &v
+	case "scheduleWindows":
+		v := value.([]ScheduleWindow)
+		s.ScheduleWindows = v
 	}
 }
 
@@ -373,6 +383,8 @@ func normalizeSettingValue(key string, value any, spec SettingSpec) (any, error)
 			}
 		}
 		return n, nil
+	case "windows":
+		return normalizeScheduleWindows(value)
 	case "string":
 		s, ok := value.(string)
 		if !ok {
@@ -439,8 +451,11 @@ func (e *Engine) applyEngineRuntimeSettings() {
 	}
 	// 构造期/首次设置时不调度；运行期改 maxConcurrent 时让 SetMaxConcurrent 调度队列
 	e.SetMaxConcurrent(maxConc)
-	e.SetGlobalRate(globalRate)
+	e.setGlobalRateRaw(globalRate)
 	e.setHostLimitValue(hostLimit)
+	// 应用分时计划（窗口内限速/暂停，窗口外恢复上面的基础限速）并维护后台节拍。
+	e.applyScheduleAt(time.Now())
+	e.startScheduleLoop()
 }
 
 // SettingsView 返回当前设置、生效值和可切换开关说明。
@@ -464,31 +479,33 @@ func (e *Engine) SettingsView() map[string]any {
 	}
 	blockPrivate := e.blockPrivateNetworkEnabled()
 	effective := map[string]any{
-		"allowPrivateNetwork": allowPrivate || envTruthy(envAllowPrivateNetwork) || !blockPrivate,
-		"blockPrivateNetwork": blockPrivate,
-		"allowHTML":           s.AllowHTML != nil && *s.AllowHTML,
-		"maxConcurrent":       e.MaxConcurrent(),
-		"globalRate":          e.GlobalRate(),
-		"hostLimit":           e.HostLimit(),
-		"connections":         e.defaultConnections(),
-		"minSegmentSize":      e.defaultMinSegmentSize(),
-		"httpMode":            e.defaultHTTPMode(),
-		"muxMode":             e.defaultMuxMode(),
-		"proxy":               e.defaultProxy(),
-		"autoProxy":           s.AutoProxy != nil && *s.AutoProxy,
-		"resolver":            e.defaultResolver(),
-		"jsRuntime":           e.defaultJSRuntime(),
-		"githubMirrorAuto":    s.GitHubMirrorAuto != nil && *s.GitHubMirrorAuto,
-		"verifyResume":        s.VerifyResume != nil && *s.VerifyResume,
-		"fsync":               e.fsyncEnabled(),
-		"autoExtract":         s.AutoExtract != nil && *s.AutoExtract,
-		"autoClassify":        s.AutoClassify != nil && *s.AutoClassify,
-		"autoSeed":            s.AutoSeed != nil && *s.AutoSeed,
-		"btUpload":            s.BTUpload != nil && *s.BTUpload,
-		"ftpsInsecure":        s.FTPSInsecure != nil && *s.FTPSInsecure,
-		"autoMirror":          s.AutoMirror != nil && *s.AutoMirror,
-		"githubMirror":        strVal(s.GithubMirror),
-		"category":            strVal(s.Category),
+		"allowPrivateNetwork":  allowPrivate || envTruthy(envAllowPrivateNetwork) || !blockPrivate,
+		"blockPrivateNetwork":  blockPrivate,
+		"allowHTML":            s.AllowHTML != nil && *s.AllowHTML,
+		"maxConcurrent":        e.MaxConcurrent(),
+		"globalRate":           e.GlobalRate(),
+		"hostLimit":            e.HostLimit(),
+		"connections":          e.defaultConnections(),
+		"minSegmentSize":       e.defaultMinSegmentSize(),
+		"httpMode":             e.defaultHTTPMode(),
+		"muxMode":              e.defaultMuxMode(),
+		"proxy":                e.defaultProxy(),
+		"autoProxy":            s.AutoProxy != nil && *s.AutoProxy,
+		"resolver":             e.defaultResolver(),
+		"jsRuntime":            e.defaultJSRuntime(),
+		"githubMirrorAuto":     s.GitHubMirrorAuto != nil && *s.GitHubMirrorAuto,
+		"verifyResume":         s.VerifyResume != nil && *s.VerifyResume,
+		"fsync":                e.fsyncEnabled(),
+		"autoExtract":          s.AutoExtract != nil && *s.AutoExtract,
+		"autoClassify":         s.AutoClassify != nil && *s.AutoClassify,
+		"autoSeed":             s.AutoSeed != nil && *s.AutoSeed,
+		"btUpload":             s.BTUpload != nil && *s.BTUpload,
+		"ftpsInsecure":         s.FTPSInsecure != nil && *s.FTPSInsecure,
+		"autoMirror":           s.AutoMirror != nil && *s.AutoMirror,
+		"githubMirror":         strVal(s.GithubMirror),
+		"category":             strVal(s.Category),
+		"scheduleWindows":      s.ScheduleWindows,
+		"activeScheduleWindow": activeScheduleWindow(s.ScheduleWindows, time.Now()),
 	}
 	return map[string]any{"settings": raw, "effective": effective, "supported": SupportedSettings()}
 }
@@ -574,6 +591,8 @@ func (e *Engine) SetSetting(key string, value any) error {
 		case "category":
 			next.Category = &v
 		}
+	case "windows":
+		next.ScheduleWindows = nv.([]ScheduleWindow)
 	}
 	return e.replaceSettings(next)
 }
@@ -636,6 +655,8 @@ func (e *Engine) UnsetSetting(key string) error {
 		next.GithubMirror = nil
 	case "category":
 		next.Category = nil
+	case "scheduleWindows":
+		next.ScheduleWindows = nil
 	}
 	e.settingsMu.Unlock()
 	return e.replaceSettings(next)
