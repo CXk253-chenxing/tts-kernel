@@ -16,6 +16,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	//lint:ignore SA1019 NTLMv2 兼容测试需要 MD4 计算 NT hash
 	"golang.org/x/crypto/md4"
 )
 

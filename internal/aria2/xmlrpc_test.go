@@ -60,6 +60,18 @@ func TestXMLRPCAddUriArrayParam(t *testing.T) {
 	if !strings.Contains(out, "<methodResponse>") || strings.Contains(out, "<fault>") {
 		t.Fatalf("addUri 应成功: %s", out)
 	}
+	// 等任务下载完成再结束测试：否则 TempDir 清理时下载仍在写文件，偶发 "directory not empty"。
+	gid := ""
+	if i := strings.Index(out, "<string>"); i >= 0 {
+		rest := out[i+len("<string>"):]
+		if j := strings.Index(rest, "</string>"); j >= 0 {
+			gid = strings.TrimSpace(rest[:j])
+		}
+	}
+	if gid == "" {
+		t.Fatalf("addUri 未返回 gid: %s", out)
+	}
+	waitStatus(t, httpSrv.URL, gid, "complete")
 }
 
 func TestXMLRPCRejectsCrossOrigin(t *testing.T) {

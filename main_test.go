@@ -10,10 +10,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"tts-kernel/internal/engine"
 )
 
 // NDJSON 顶层字段 / options 白名单校验。
@@ -36,6 +39,28 @@ func TestValidateServeRequest(t *testing.T) {
 	}
 	if msg := validateServeRequest(map[string]json.RawMessage{"op": json.RawMessage(`"add"`), "options": json.RawMessage(`{"blockPrivateNetwork":true,"allowPrivateNetwork":false}`)}); msg != "" {
 		t.Fatalf("blockPrivateNetwork option rejected: %s", msg)
+	}
+	if msg := validateServeRequest(map[string]json.RawMessage{"op": json.RawMessage(`"add"`), "options": json.RawMessage(`{"digestAuth":true,"ntlmAuth":true,"audioLang":"zh","subtitles":"all","startAt":1700000000000,"cookies":"c.txt","saveCookies":"s.txt","stripeMirrors":true,"tlsCAFile":"ca.pem","netrc":true}`)}); msg != "" {
+		t.Fatalf("新任务选项被白名单拒绝: %s", msg)
+	}
+}
+
+// TestOptionsAllowlistCoversEngineOptions 防止 engine.Options 新增字段后忘记同步 NDJSON 白名单
+// （插件通过 NDJSON add 传选项，漏加会报 unknown option）。
+func TestOptionsAllowlistCoversEngineOptions(t *testing.T) {
+	typ := reflect.TypeOf(engine.Options{})
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if f.PkgPath != "" { // 未导出字段不会出现在 JSON
+			continue
+		}
+		tag := strings.Split(f.Tag.Get("json"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		if !optionsAllowedFields[tag] {
+			t.Errorf("engine.Options 字段 %s 的 json 标签 %q 未加入 optionsAllowedFields（NDJSON add 会拒绝该选项）", f.Name, tag)
+		}
 	}
 }
 

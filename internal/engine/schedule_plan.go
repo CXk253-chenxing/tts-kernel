@@ -267,15 +267,6 @@ func (e *Engine) resumeFromScheduleWindow() {
 	}
 }
 
-func (e *Engine) markSchedPaused(id string) {
-	e.schedMu.Lock()
-	if e.schedPaused == nil {
-		e.schedPaused = map[string]bool{}
-	}
-	e.schedPaused[id] = true
-	e.schedMu.Unlock()
-}
-
 func (e *Engine) clearSchedPaused(id string) {
 	e.schedMu.Lock()
 	if e.schedPaused != nil {

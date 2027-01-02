@@ -1050,7 +1050,7 @@ var optionsAllowedFields = map[string]bool{
 	"h3Connections": true, "h3CongestionControl": true, "h3MaxStreamWindow": true, "h3MaxConnWindow": true,
 	"stripeMirrors": true, "subtitles": true,
 	"tlsCAFile": true, "tlsClientCert": true, "tlsClientKey": true, "tlsInsecureSkipVerify": true,
-	"netrc": true, "netrcFile": true, "startAt": true, "audioLang": true,
+	"netrc": true, "netrcFile": true, "digestAuth": true, "ntlmAuth": true, "startAt": true, "audioLang": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
 	"jsRuntime": true, "nodePath": true,
