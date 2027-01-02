@@ -69,6 +69,7 @@ tts-kernel version
 - **MCP tools**: `download`, `status`, `wait`, `control`, `probe`, `resolve`, `bt`, `verify`, `extensions`, `protocols`, `config`, `rpc`; aliases `chunk_download*`, `list`, `settings`, `aria2`.
 - **aria2 JSON-RPC**: supports HTTP and **WebSocket** (`ws://.../jsonrpc`); `addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` etc.; default `127.0.0.1:6800/jsonrpc`.
 - **Scheduled start**: `startAt` (Unix ms; CLI `--start-at` accepts Unix s/ms, RFC3339 or durations like `10m`): the task stays `queued` until then and starts automatically; `--resume`/manual resume also respects it.
+- **DASH audio track**: `audioLang` (empty = highest bandwidth; e.g. `zh`/`en`, prefix-matches `zh-Hans`); unknown languages fall back to the highest bandwidth.
 - **Subtitles**: HLS/DASH `subtitles` (`all` or comma-separated language codes such as `zh,en`) saves tracks as `<name>.<lang>.vtt` (WebVTT segments merged, single WEBVTT header; failures go to `postStatus` without failing the main download).
 - **Config keys**: `allowPrivateNetwork`, `blockPrivateNetwork`, `allowHTML`, `maxConcurrent`, `globalRate`, `hostLimit`, `connections`, `minSegmentSize`, `httpMode`, `muxMode`, `proxy` (http/https/socks5/socks5h), `autoProxy`, `resolver`, `jsRuntime`, `githubMirrorAuto`, `verifyResume`, `fsync`, `autoExtract`, `autoClassify`, `autoSeed`, `btUpload`, `ftpsInsecure`, `autoMirror`, `githubMirror`, `category`.
 

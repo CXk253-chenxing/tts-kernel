@@ -743,6 +743,7 @@ func mcpToolDefinitions() []map[string]any {
 			"cookies":               map[string]any{"type": "string", "description": "Netscape/curl 格式 Cookie 文件路径（任务开始时读入私有 cookie jar）"},
 			"stripeMirrors":         map[string]any{"type": "boolean", "description": "多源镜像条带化：Range 分片轮流分给多个镜像源并行下载（默认 false=主源优先、失败才换镜像）；要求各源 ETag 一致"},
 			"subtitles":             map[string]any{"type": "string", "description": "HLS/DASH 字幕：空=不下载；all=全部字幕轨；或逗号分隔语言码（zh,en）；保存为 <name>.<lang>.vtt"},
+			"audioLang":             map[string]any{"type": "string", "description": "DASH 音轨语言（空=最高码率；如 zh/en）"},
 			"tlsCAFile":             map[string]any{"type": "string", "description": "自定义 CA 证书 PEM 文件（替代系统根证书）"},
 			"tlsClientCert":         map[string]any{"type": "string", "description": "客户端证书 PEM（mTLS；需同时给 tlsClientKey）"},
 			"tlsClientKey":          map[string]any{"type": "string", "description": "客户端私钥 PEM"},

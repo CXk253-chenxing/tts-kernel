@@ -54,6 +54,7 @@ type Options struct {
 	H3MaxConnWindow          int64             `json:"h3MaxConnWindow,omitempty"`          // HTTP/3 最大连接接收窗口（字节；0=quic-go 默认 15MiB）
 	StripeMirrors            bool              `json:"stripeMirrors,omitempty"`            // 多源镜像条带化：同一文件的 Range 分片轮流分给多个镜像源并行下载（默认 false=主源优先、失败才换镜像）
 	Subtitles                string            `json:"subtitles,omitempty"`                // HLS/DASH 字幕：空=不下载；"all"=全部字幕轨；或逗号分隔语言码（如 "zh,en"）；保存为 <name>.<lang>.vtt
+	AudioLang                string            `json:"audioLang,omitempty"`                // DASH 音轨语言（空=最高码率；如 zh/en；匹配 lang 或缺失 lang 的音频轨）
 	TLSCAFile                string            `json:"tlsCAFile,omitempty"`                // 自定义 CA 证书 PEM（替代系统根证书；空=系统根证书）
 	TLSClientCert            string            `json:"tlsClientCert,omitempty"`            // 客户端证书 PEM（mTLS；需与 TLSClientKey 同时提供）
 	TLSClientKey             string            `json:"tlsClientKey,omitempty"`             // 客户端私钥 PEM

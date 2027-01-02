@@ -148,6 +148,7 @@ func cmdFetch(args []string) int {
 	fs.Var(&headers, "header", "custom header k:v (repeatable)")
 	stripeMirrors := fs.Bool("stripe-mirrors", false, "stripe Range segments across multiple mirrors (default: primary first, mirrors only on failure)")
 	subtitles := fs.String("subtitles", "", "HLS/DASH subtitles: all | comma-separated language codes (e.g. zh,en); saved as <name>.<lang>.vtt")
+	audioLang := fs.String("audio-lang", "", "DASH audio language (empty = highest bandwidth; e.g. zh/en)")
 	tlsCAFile := fs.String("tls-ca-file", "", "custom CA certificate PEM file (replaces system roots)")
 	tlsClientCert := fs.String("tls-client-cert", "", "client certificate PEM file (mTLS; needs --tls-client-key)")
 	tlsClientKey := fs.String("tls-client-key", "", "client private key PEM file")
@@ -292,7 +293,7 @@ func cmdFetch(args []string) int {
 		Connections: taskConns, MinSegmentSize: taskMinSeg, SpeedLimit: *rate,
 		SHA256: *sha, Retries: *retries, Dir: *dir, Name: *name,
 		Proxy: *proxy, Headers: headers.Map(), UserAgent: *ua, Priority: *priority,
-		Cookies: *cookiesFile, SaveCookies: *saveCookies, StripeMirrors: *stripeMirrors, Subtitles: *subtitles,
+		Cookies: *cookiesFile, SaveCookies: *saveCookies, StripeMirrors: *stripeMirrors, Subtitles: *subtitles, AudioLang: *audioLang,
 		TLSCAFile: *tlsCAFile, TLSClientCert: *tlsClientCert, TLSClientKey: *tlsClientKey, TLSInsecureSkipVerify: *tlsInsecure,
 		Netrc: *netrc, NetrcFile: *netrcFile, StartAtMs: parseStartAtFlag(*startAt),
 		VerifyResume: *verifyResume, Mirrors: mirrors,
@@ -1034,7 +1035,7 @@ var optionsAllowedFields = map[string]bool{
 	"h3Connections": true, "h3CongestionControl": true, "h3MaxStreamWindow": true, "h3MaxConnWindow": true,
 	"stripeMirrors": true, "subtitles": true,
 	"tlsCAFile": true, "tlsClientCert": true, "tlsClientKey": true, "tlsInsecureSkipVerify": true,
-	"netrc": true, "netrcFile": true, "startAt": true,
+	"netrc": true, "netrcFile": true, "startAt": true, "audioLang": true,
 	"sshHostKey": true, "sshKnownHosts": true, "sshInsecureIgnoreHostKey": true,
 	"resolver": true, "resolverPath": true, "resolverScript": true, "resolverCommand": true, "resolverArgs": true,
 	"jsRuntime": true, "nodePath": true,

@@ -185,3 +185,44 @@ func TestDASHSubtitlesDownload(t *testing.T) {
 		t.Fatalf("DASH 字幕内容不完整: %q", text)
 	}
 }
+
+func TestDASHAudioLangSelection(t *testing.T) {
+	mpd := `<?xml version="1.0"?>
+<MPD type="static" mediaPresentationDuration="PT4S">
+  <Period>
+    <AdaptationSet mimeType="video/mp4" contentType="video">
+      <SegmentTemplate timescale="1" duration="4" startNumber="1" initialization="v-init.mp4" media="v-$Number$.m4s"/>
+      <Representation id="v1" bandwidth="100000"/>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="zh">
+      <SegmentTemplate timescale="1" duration="4" startNumber="1" initialization="zh-init.mp4" media="zh-$Number$.m4s"/>
+      <Representation id="a-zh" bandwidth="128000"/>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="en">
+      <SegmentTemplate timescale="1" duration="4" startNumber="1" initialization="en-init.mp4" media="en-$Number$.m4s"/>
+      <Representation id="a-en" bandwidth="192000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>`
+	// 默认选最高码率（en 192k）
+	_, a, err := parseMPD(mpd, "https://x.test/m.mpd", 0)
+	if err != nil || a == nil {
+		t.Fatalf("parseMPD: %v", err)
+	}
+	if !strings.Contains(a.initURI, "en-init") {
+		t.Fatalf("默认应选最高码率 en 音轨，got init=%s", a.initURI)
+	}
+	// 指定 zh：即使 en 码率更高也选 zh
+	_, aZh, err := parseMPDWithLang(mpd, "https://x.test/m.mpd", 0, "zh")
+	if err != nil || aZh == nil {
+		t.Fatalf("parseMPDWithLang: %v", err)
+	}
+	if !strings.Contains(aZh.initURI, "zh-init") {
+		t.Fatalf("audioLang=zh 应选 zh 音轨，got init=%s", aZh.initURI)
+	}
+	// 指定不存在的语言：回退最高码率（无匹配时 bestAudio 仍为 nil 则 audio=nil）
+	_, aNone, _ := parseMPDWithLang(mpd, "https://x.test/m.mpd", 0, "fr")
+	if aNone != nil && !strings.Contains(aNone.initURI, "en-init") {
+		t.Fatalf("不存在的语言不应选中 zh：%s", aNone.initURI)
+	}
+}

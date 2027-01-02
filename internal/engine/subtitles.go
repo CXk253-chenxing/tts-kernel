@@ -20,6 +20,19 @@ type subtitleTrack struct {
 	plan *dashPlan
 }
 
+// langMatches 判断语言码是否匹配（前缀匹配：zh 命中 zh-Hans/zh_CN）。
+func langMatches(want, got string) bool {
+	want = strings.ToLower(strings.TrimSpace(want))
+	got = strings.ToLower(strings.TrimSpace(got))
+	if want == "" || want == "all" || want == "*" {
+		return true
+	}
+	if got == "" {
+		got = "und"
+	}
+	return got == want || strings.HasPrefix(got, want+"-") || strings.HasPrefix(got, want+"_")
+}
+
 // wantSubtitles 判断给定语言是否命中 Subtitles 选项（""=不下载；"all"=全部；否则逗号分隔语言码，支持前缀匹配如 zh 命中 zh-Hans）。
 func wantSubtitles(opt, lang string) bool {
 	opt = strings.TrimSpace(strings.ToLower(opt))

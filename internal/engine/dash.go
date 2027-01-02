@@ -35,6 +35,7 @@ type mpdPeriod struct {
 type mpdAdaptationSet struct {
 	MimeType        string          `xml:"mimeType,attr"`
 	ContentType     string          `xml:"contentType,attr"`
+	Lang            string          `xml:"lang,attr"`
 	BaseURL         string          `xml:"BaseURL"`
 	SegmentTemplate *mpdSegTemplate `xml:"SegmentTemplate"`
 	SegmentList     *mpdSegList     `xml:"SegmentList"`
@@ -277,6 +278,11 @@ func resolveSegRefs(t *mpdSegTemplate, hasDur bool, durationSecs float64) (nums 
 
 // parseMPD 返回 (video, audio) 两个 plan（各自可能为 nil），选最高码率的 video/audio。
 func parseMPD(text, baseURL string, maxBW int64) (*dashPlan, *dashPlan, error) {
+	return parseMPDWithLang(text, baseURL, maxBW, "")
+}
+
+// parseMPDWithLang 同 parseMPD；audioLang 非空时只考虑 lang 匹配（或缺失 lang）的音频 AdaptationSet。
+func parseMPDWithLang(text, baseURL string, maxBW int64, audioLang string) (*dashPlan, *dashPlan, error) {
 	var doc mpdDoc
 	if err := xml.Unmarshal([]byte(strings.TrimPrefix(text, "\ufeff")), &doc); err != nil {
 		return nil, nil, fmt.Errorf("invalid MPD: %w", err)
@@ -295,6 +301,7 @@ func parseMPD(text, baseURL string, maxBW int64) (*dashPlan, *dashPlan, error) {
 		tmpl   *mpdSegTemplate
 		list   *mpdSegList
 		kind   string
+		lang   string
 		bw     int64
 		single bool // SegmentBase：整个 BaseURL 就是一个文件
 	}
@@ -348,7 +355,7 @@ func parseMPD(text, baseURL string, maxBW int64) (*dashPlan, *dashPlan, error) {
 					}
 					single = true
 				}
-				all = append(all, cand{rep: rep, base: rbase, tmpl: tmpl, list: list, kind: kind, bw: rep.Bandwidth, single: single})
+				all = append(all, cand{rep: rep, base: rbase, tmpl: tmpl, list: list, kind: kind, lang: strings.ToLower(strings.TrimSpace(as.Lang)), bw: rep.Bandwidth, single: single})
 			}
 		}
 	}
@@ -383,6 +390,9 @@ func parseMPD(text, baseURL string, maxBW int64) (*dashPlan, *dashPlan, error) {
 				bestVideo = c
 			}
 		case "audio":
+			if audioLang != "" && c.lang != "" && !langMatches(audioLang, c.lang) {
+				continue
+			}
 			if better(bestAudio, c) {
 				bestAudio = c
 			}
@@ -500,7 +510,7 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	if err != nil {
 		return err
 	}
-	video, audio, err := parseMPD(text, finalURL, opts.MaxBandwidth)
+	video, audio, err := parseMPDWithLang(text, finalURL, opts.MaxBandwidth, opts.AudioLang)
 	if err != nil {
 		return err
 	}

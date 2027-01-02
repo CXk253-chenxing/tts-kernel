@@ -63,6 +63,7 @@ tts-kernel version
 - **MCP 工具**：`download`、`status`、`wait`、`control`、`probe`、`resolve`、`bt`、`verify`、`extensions`、`protocols`、`config`、`rpc`；别名 `chunk_download*`、`list`、`settings`、`aria2`。
 - **aria2 JSON-RPC**：支持 HTTP 与 **WebSocket**（`ws://…/jsonrpc`）；`addUri`/`addTorrent`/`addMetalink`/`tellStatus`/`tellActive`/`tellWaiting`/`tellStopped`/`pause`/`unpause`/`remove`/`getGlobalStat`/`changeGlobalOption`/`system.multicall` 等；默认 `127.0.0.1:6800/jsonrpc`。
 - **定时开始**：`startAt`（Unix 毫秒；CLI `--start-at` 支持 Unix 秒/毫秒、RFC3339 或 `10m` 这类时长）：到点前任务保持 `queued`，到点自动开始；`--resume`/手动 resume 也遵守该时间。
+- **DASH 音轨**：`audioLang`（空=最高码率；如 `zh`/`en`，前缀匹配 `zh-Hans`）；不存在的语言回退最高码率。
 - **字幕**：HLS/DASH 传 `subtitles`（`all` 或逗号分隔语言码如 `zh,en`）下载字幕轨到 `<name>.<lang>.vtt`（合并 WebVTT 分片、只保留一个 WEBVTT 头；失败记录到 `postStatus` 不中断主下载）。
 - **配置 key**：`allowPrivateNetwork`、`blockPrivateNetwork`、`allowHTML`、`maxConcurrent`、`globalRate`、`hostLimit`、`connections`、`minSegmentSize`、`httpMode`、`muxMode`、`proxy`（http/https/socks5/socks5h）、`autoProxy`、`resolver`、`jsRuntime`、`githubMirrorAuto`、`verifyResume`、`fsync`、`autoExtract`、`autoClassify`、`autoSeed`、`btUpload`、`ftpsInsecure`、`autoMirror`、`githubMirror`、`category`。
 
