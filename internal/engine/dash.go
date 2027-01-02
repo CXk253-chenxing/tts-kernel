@@ -504,6 +504,19 @@ func (e *Engine) downloadDASH(ctx context.Context, ts *taskState, opts Options) 
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(opts.Subtitles) != "" {
+		baseName := name
+		if baseName == "" {
+			baseName = sanitizeName(path.Base(finalURL))
+			baseName = strings.TrimSuffix(baseName, path.Ext(baseName))
+		} else {
+			baseName = strings.TrimSuffix(baseName, path.Ext(baseName))
+		}
+		if baseName == "" {
+			baseName = "video"
+		}
+		e.downloadSubtitlesFor(ctx, ts, opts, client, dir, baseName, parseDASHSubtitles(text, finalURL))
+	}
 
 	// 单轨：原有流程
 	if video == nil || audio == nil {

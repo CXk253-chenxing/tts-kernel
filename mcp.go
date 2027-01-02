@@ -740,6 +740,7 @@ func mcpToolDefinitions() []map[string]any {
 			"httpMode":            map[string]any{"type": "string", "enum": []string{"auto", "h1", "h2", "h3"}, "description": "HTTP 协议：auto（自动测速选 H1/H2）/ h1 / h2 / h3（优先 HTTP/3 QUIC，失败回退 h1/h2；需 HTTPS 且未配代理）"},
 			"cookies":             map[string]any{"type": "string", "description": "Netscape/curl 格式 Cookie 文件路径（任务开始时读入私有 cookie jar）"},
 			"stripeMirrors":       map[string]any{"type": "boolean", "description": "多源镜像条带化：Range 分片轮流分给多个镜像源并行下载（默认 false=主源优先、失败才换镜像）；要求各源 ETag 一致"},
+			"subtitles":           map[string]any{"type": "string", "description": "HLS/DASH 字幕：空=不下载；all=全部字幕轨；或逗号分隔语言码（zh,en）；保存为 <name>.<lang>.vtt"},
 			"saveCookies":         map[string]any{"type": "string", "description": "任务结束时把本次见到的 Cookie 写回该文件（0600；空=不保存）"},
 			"h3Connections":       map[string]any{"type": "integer", "description": "HTTP/3 每 host 并行 QUIC 连接数（0/省略=自动 min(4,connections)，1=单连接，2..16=显式）"},
 			"h3CongestionControl": map[string]any{"type": "string", "enum": []string{"newreno", "prague"}, "description": "HTTP/3 拥塞控制（默认关闭=NewReno；prague 为实验性、需 ECN；quic-go 无 BBR）"},

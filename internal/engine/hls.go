@@ -263,6 +263,8 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	if err != nil {
 		return err
 	}
+	masterText := text
+	masterURL := finalURL
 	if variant, isMaster := resolveHLSVariant(text, finalURL, opts.MaxBandwidth); isMaster {
 		text, finalURL, err = e.fetchText(ctx, variant, opts, client)
 		if err != nil {
@@ -289,6 +291,14 @@ func (e *Engine) downloadHLS(ctx context.Context, ts *taskState, opts Options) e
 	if !strings.Contains(text, "#EXT-X-ENDLIST") {
 		// 直播：没有 ENDLIST → 轮询 playlist 增量下载
 		return e.downloadHLSLive(ctx, ts, opts, client, text, finalURL, pl, dir, name)
+	}
+	if strings.TrimSpace(opts.Subtitles) != "" {
+		baseName := strings.TrimSuffix(name, path.Ext(name))
+		if baseName == "" {
+			baseName = "video"
+		}
+		tracks := parseHLSSubtitles(masterText, masterURL)
+		e.downloadSubtitlesFor(ctx, ts, opts, client, dir, baseName, tracks)
 	}
 	finalPath := filepath.Join(dir, name)
 	partPath := finalPath + ".part"
